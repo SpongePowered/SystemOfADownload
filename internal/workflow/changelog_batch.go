@@ -524,6 +524,7 @@ func toCommitSummaries(commits []activity.ChangelogCommit, repoURL string) []dom
 			Sha:     c.Sha,
 			URL:     domain.CommitURL(repoURL, c.Sha),
 			Message: c.Message,
+			Body:    c.Body,
 			Author: &domain.CommitAuthor{
 				Name:  c.AuthorName,
 				Email: c.AuthorEmail,

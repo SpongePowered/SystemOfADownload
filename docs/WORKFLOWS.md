@@ -403,7 +403,7 @@ Enriches version commit records with full git details (message, author, date, su
 
 1. **Enrichment phase** (parallel): For each version with a commit SHA but no enrichment, clones the git repo (bare, cached on the worker), resolves full commit details via `git show`, and resolves submodule SHAs from `.gitmodules`. Different versions can be enriched in parallel.
 
-2. **Changelog phase** (sequential): For each version in ascending sort order, computes `git log prevSHA..curSHA` for the main repo and each submodule where the pointer changed. Sequential processing guarantees N-1 is enriched before N computes its changelog.
+2. **Changelog phase** (sequential): For each version in ascending sort order, computes `git log prevSHA..curSHA` for the main repo and each submodule where the pointer changed. Each changelog commit is stored with its subject and body; changelogs computed before bodies were kept gain them on a `ForceChangelog` sync. Sequential processing guarantees N-1 is enriched before N computes its changelog.
 
 **Worker-local git cache:** Git repos are stored as bare clones under `$GIT_CACHE_DIR` (default `/var/cache/soad/git`). A per-repo mutex prevents concurrent git operations on the same directory. `MaxConcurrentLocalActivityExecutionSize: 4` caps total simultaneous git operations.
 

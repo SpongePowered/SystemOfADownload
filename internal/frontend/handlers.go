@@ -451,7 +451,7 @@ func parseCommitBody(raw []byte) ([]CommitEntry, []SubmoduleChangelog, bool) {
 
 	// If there's a changelog with commits, use those.
 	// The head commit's body (from CommitInfo) is applied to the first
-	// changelog entry, since CommitSummary doesn't carry body data.
+	// changelog entry, since older changelogs were stored without bodies.
 	if cl := info.Changelog; cl != nil && len(cl.Commits) > 0 {
 		entries := make([]CommitEntry, 0, len(cl.Commits))
 		for _, cs := range cl.Commits {
@@ -500,8 +500,10 @@ func commitSummaryToEntry(cs *domain.CommitSummary) CommitEntry {
 		AuthorLink: authorLink,
 		Link:       cs.URL,
 	}
-	// CommitSummary doesn't have a separate body field
-	entry.HasBody = false
+	// Empty for changelogs stored before bodies were kept. No deduplication:
+	// git already split the subject off.
+	entry.Body = cs.Body
+	entry.HasBody = cs.Body != ""
 
 	if cs.CommitDate != "" {
 		if t, err := time.Parse(time.RFC3339, cs.CommitDate); err == nil {

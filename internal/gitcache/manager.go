@@ -262,37 +262,36 @@ const MaxChangelogCommits = 500
 // toSHA (inclusive) in reverse chronological order, capped at MaxChangelogCommits.
 // Returns truncated=true if there were more commits than the cap.
 func (m *Manager) ComputeChangelog(ctx context.Context, repoPath, fromSHA, toSHA string) (commits []CommitDetails, truncated bool, err error) {
-	format := "%H%n%s%n%aN%n%aE%n%aI"
+	// Five header lines, then the body. The body spans any number of lines,
+	// so -z ends each commit with a NUL instead of a newline.
+	format := "%H%n%s%n%aN%n%aE%n%aI%n%b"
 	rangeSpec := fromSHA + ".." + toSHA
 	// Request one extra to detect truncation
 	maxCount := fmt.Sprintf("--max-count=%d", MaxChangelogCommits+1)
 	localCtx, cancel := context.WithTimeout(ctx, gitLocalTimeout)
 	defer cancel()
-	cmd := gitCommand(localCtx, "-C", repoPath, "log", maxCount, "--format="+format, rangeSpec)
+	cmd := gitCommand(localCtx, "-C", repoPath, "log", "-z", maxCount, "--format="+format, rangeSpec)
 	out, outErr := cmd.Output()
 	if outErr != nil {
 		return nil, false, fmt.Errorf("git log %s: %w", rangeSpec, outErr)
 	}
 
-	text := strings.TrimRight(string(out), "\n")
-	if text == "" {
-		return nil, false, nil
-	}
-
-	lines := strings.Split(text, "\n")
-	// Each commit produces exactly 5 lines
-	if len(lines)%5 != 0 {
-		return nil, false, fmt.Errorf("unexpected git log output: %d lines (not multiple of 5)", len(lines))
-	}
-
-	result := make([]CommitDetails, 0, len(lines)/5)
-	for i := 0; i < len(lines); i += 5 {
+	var result []CommitDetails
+	for _, record := range strings.Split(string(out), "\x00") {
+		if record == "" {
+			continue
+		}
+		fields := strings.SplitN(record, "\n", 6)
+		if len(fields) != 6 {
+			return nil, false, fmt.Errorf("unexpected git log output: %d lines in a commit record (want 6)", len(fields))
+		}
 		result = append(result, CommitDetails{
-			Sha:         lines[i],
-			Message:     lines[i+1],
-			AuthorName:  lines[i+2],
-			AuthorEmail: lines[i+3],
-			CommitDate:  lines[i+4],
+			Sha:         fields[0],
+			Message:     fields[1],
+			AuthorName:  fields[2],
+			AuthorEmail: fields[3],
+			CommitDate:  fields[4],
+			Body:        capChangelogBody(strings.TrimSpace(fields[5])),
 		})
 	}
 

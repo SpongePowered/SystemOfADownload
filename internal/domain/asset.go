@@ -101,6 +101,7 @@ type CommitSummary struct {
 	Sha        string        `json:"sha"`
 	URL        string        `json:"url,omitempty"`
 	Message    string        `json:"message"`
+	Body       string        `json:"body,omitempty"`
 	Author     *CommitAuthor `json:"author,omitempty"`
 	CommitDate string        `json:"commitDate,omitempty"`
 }
