@@ -5,6 +5,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"github.com/spongepowered/systemofadownload/internal/domain"
 )
 
 // CommitEntry represents a single commit for template rendering.
@@ -17,6 +19,10 @@ type CommitEntry struct {
 	AbsoluteTime string
 	Link         string
 	HasBody      bool
+	// References are the issue and pull request chips shown after the
+	// message. They are rebuilt from the server's allowlist, not trusted from
+	// stored data.
+	References []domain.IssueLink
 }
 
 // deduplicateCommitBody applies the SPA's deduplication logic:

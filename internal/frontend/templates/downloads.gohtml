@@ -1,3 +1,11 @@
+{{/*
+  Issue and pull request chips for one commit. They sit after the message, not
+  inside it: the message is already a link to the commit and anchors cannot
+  nest. The title is untrusted text from GitHub; html/template escapes it for
+  the attribute. No aria-label, so the title never becomes the link's name.
+*/}}
+{{define "issue-refs"}}{{if .}}<span class="issue-refs">{{range .}}<a class="issue-ref" href="{{.URL}}"{{if .Title}} title="{{.Title}}"{{end}} target="_blank" rel="noopener noreferrer">{{.Label}}</a>{{end}}</span>{{end}}{{end}}
+
 {{define "content"}}
 {{with .Page}}
 <main id="downloads">
@@ -112,6 +120,7 @@
                 <li class="commit" {{if ge $i 5}}hidden{{end}}>
                   {{if $c.Link}}<a href="{{$c.Link}}" target="_blank">{{$c.Message}}</a>
                   {{else}}{{$c.Message}}{{end}}
+                  {{template "issue-refs" $c.References}}
                   {{if $c.HasBody}}
                   <details>
                     <summary class="ellipsis-btn">&hellip;</summary>
@@ -144,6 +153,7 @@
                   <li class="commit">
                     {{if .Link}}<a href="{{.Link}}" target="_blank">{{.Message}}</a>
                     {{else}}{{.Message}}{{end}}
+                    {{template "issue-refs" .References}}
                     {{if .HasBody}}
                     <details>
                       <summary class="ellipsis-btn">&hellip;</summary>

@@ -306,6 +306,9 @@ footer { background: var(--grey-750); color: #fff; text-align: center; font-size
 .commit { margin-bottom: 5px; }
 .commit > a { color: var(--grey-750); font-weight: bold; word-wrap: break-word; overflow-wrap: break-word; text-decoration: underline; }
 .commit > a:hover { color: var(--clr-vanilla); }
+.issue-refs { margin-left: 4px; }
+.issue-ref { display: inline-block; margin: 0 2px; padding: 0 7px; border: 1px solid var(--grey-400); border-radius: 10px; background: var(--grey-200); color: var(--grey-700); font-size: 0.8rem; line-height: 1.5; white-space: nowrap; text-decoration: none; }
+.issue-ref:hover { border-color: var(--clr-link-dk); color: var(--clr-link-dk); text-decoration: none; }
 
 .changelog-comment { color: var(--grey-600); font-size: 0.9rem; font-style: italic; }
 

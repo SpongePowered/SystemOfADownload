@@ -84,6 +84,34 @@ func NewGitHubAuthorResolutionScheduleOptions() client.ScheduleOptions {
 	}
 }
 
+// githubIssueReferenceExecutionTimeout bounds an entire backfill chain.
+const githubIssueReferenceExecutionTimeout = 2 * time.Hour
+
+// NewGitHubIssueReferenceScheduleOptions returns the singleton schedule that
+// resolves issue and pull request references in commit messages. It mirrors
+// the author resolution schedule so the two are operated the same way, and is
+// independent of it.
+func NewGitHubIssueReferenceScheduleOptions() client.ScheduleOptions {
+	return client.ScheduleOptions{
+		ID: workflow.GitHubIssueReferenceScheduleID,
+		Spec: client.ScheduleSpec{
+			Intervals: []client.ScheduleIntervalSpec{{Every: 2 * time.Minute}},
+			Jitter:    15 * time.Second,
+		},
+		Action: &client.ScheduleWorkflowAction{
+			Workflow:  workflow.GitHubIssueReferenceWorkflow,
+			Args:      []any{workflow.GitHubIssueReferenceInput{}},
+			TaskQueue: workflow.VersionSyncTaskQueue,
+			// Bounds the whole continue-as-new chain, so a wedged backfill is
+			// abandoned and restarted rather than hiding every later tick
+			// behind Overlap: SKIP.
+			WorkflowExecutionTimeout: githubIssueReferenceExecutionTimeout,
+		},
+		Overlap: enumspb.SCHEDULE_OVERLAP_POLICY_SKIP,
+		Note:    "Does nothing until GITHUB_TOKEN is set on the worker; ISSUE_REFERENCE_REPOS=none switches it off",
+	}
+}
+
 // NewFastVersionSyncScheduleOptions returns the ScheduleOptions for the 2m
 // maven-metadata.xml schedule. Exposed for the migration binary.
 //
@@ -169,6 +197,17 @@ type Handler struct {
 	workflows  WorkflowStarter
 	schedules  client.ScheduleClient
 	reqCounter metric.Int64Counter
+	// issueRepos lists the repositories whose issue references may be
+	// returned. The zero value returns none, so a handler built without it
+	// fails closed.
+	issueRepos domain.IssueRepoAllowlist
+}
+
+// WithIssueRepos sets the repositories whose issue references the API may
+// return. A stored reference to any other repository is dropped.
+func (h *Handler) WithIssueRepos(allow domain.IssueRepoAllowlist) *Handler {
+	h.issueRepos = allow
+	return h
 }
 
 func NewHandler(service *app.Service, workflows WorkflowStarter, schedules client.ScheduleClient) *Handler {
@@ -586,7 +625,7 @@ func (h *Handler) GetLatestVersion(ctx context.Context, request api.GetLatestVer
 		return api.GetLatestVersion404Response{}, nil //nolint:nilerr // intentional: converts error to 404
 	}
 
-	return api.GetLatestVersion200JSONResponse(buildVersionInfoResponse(detail)), nil
+	return api.GetLatestVersion200JSONResponse(buildVersionInfoResponse(detail, h.issueRepos)), nil
 }
 
 func (h *Handler) GetVersionInfo(ctx context.Context, request api.GetVersionInfoRequestObject) (api.GetVersionInfoResponseObject, error) {
@@ -604,10 +643,12 @@ func (h *Handler) GetVersionInfo(ctx context.Context, request api.GetVersionInfo
 		return nil, err
 	}
 
-	return api.GetVersionInfo200JSONResponse(buildVersionInfoResponse(detail)), nil
+	return api.GetVersionInfo200JSONResponse(buildVersionInfoResponse(detail, h.issueRepos)), nil
 }
 
-func buildVersionInfoResponse(detail *app.VersionDetail) api.VersionInfo {
+// buildVersionInfoResponse is the only place commit data leaves the API.
+// issueRepos decides which stored issue references are returned.
+func buildVersionInfoResponse(detail *app.VersionDetail, issueRepos domain.IssueRepoAllowlist) api.VersionInfo {
 	assets := make([]api.Asset, len(detail.Assets))
 	for i, a := range detail.Assets {
 		classifier := a.Classifier
@@ -663,14 +704,20 @@ func buildVersionInfoResponse(detail *app.VersionDetail) api.VersionInfo {
 			if cl := commitInfo.Changelog; cl != nil && len(cl.Commits) > 0 {
 				for _, cs := range cl.Commits {
 					entries = append(entries, commitEntry{
-						Commit: commitSummaryToAPICommit(&cs, commitInfo.Repository),
+						Commit: commitSummaryToAPICommit(&cs, commitInfo.Repository, issueRepos),
 					})
+				}
+				// Changelogs stored before bodies were kept only cover the
+				// subject, so return the head commit's own set when the first
+				// entry is that commit.
+				if head := issueLinksToAPI(issueRepos.Links(commitInfo.References)); head != nil && cl.Commits[0].Sha == commitInfo.Sha {
+					entries[0].Commit.References = head
 				}
 				if len(cl.SubmoduleChangelogs) > 0 && len(entries) > 0 {
 					var subs []api.Commit
 					for repo, subCL := range cl.SubmoduleChangelogs {
 						for _, cs := range subCL.Commits {
-							subs = append(subs, *commitSummaryToAPICommit(&cs, repo))
+							subs = append(subs, *commitSummaryToAPICommit(&cs, repo, issueRepos))
 						}
 					}
 					if len(subs) > 0 {
@@ -678,7 +725,7 @@ func buildVersionInfoResponse(detail *app.VersionDetail) api.VersionInfo {
 					}
 				}
 			} else {
-				commit := commitInfoToAPICommit(&commitInfo)
+				commit := commitInfoToAPICommit(&commitInfo, issueRepos)
 				entries = append(entries, commitEntry{Commit: &commit})
 			}
 
@@ -858,15 +905,38 @@ func apiSchemaToDomain(schema *api.VersionSchema) *domain.VersionSchema {
 	}
 }
 
-func commitInfoToAPICommit(info *domain.CommitInfo) api.Commit {
+// issueLinksToAPI converts display-ready links to the API shape. It returns
+// nil for none, so the field is omitted rather than sent as an empty array.
+func issueLinksToAPI(links []domain.IssueLink) *[]api.IssueReference {
+	if len(links) == 0 {
+		return nil
+	}
+	references := make([]api.IssueReference, len(links))
+	for i, link := range links {
+		references[i] = api.IssueReference{
+			Repo:   link.Repo,
+			Number: link.Number,
+			Kind:   api.IssueReferenceKind(link.Kind),
+			Url:    link.URL,
+		}
+		if link.Title != "" {
+			title := link.Title
+			references[i].Title = &title
+		}
+	}
+	return &references
+}
+
+func commitInfoToAPICommit(info *domain.CommitInfo, issueRepos domain.IssueRepoAllowlist) api.Commit {
 	sha := info.Sha
 	link := info.URL
 	if link == "" && info.Repository != "" {
 		link = domain.CommitURL(info.Repository, info.Sha)
 	}
 	c := api.Commit{
-		Sha:  &sha,
-		Link: &link,
+		Sha:        &sha,
+		Link:       &link,
+		References: issueLinksToAPI(issueRepos.Links(info.References)),
 	}
 	if info.Message != "" {
 		c.Message = &info.Message
@@ -896,15 +966,16 @@ func commitInfoToAPICommit(info *domain.CommitInfo) api.Commit {
 	return c
 }
 
-func commitSummaryToAPICommit(cs *domain.CommitSummary, repo string) *api.Commit {
+func commitSummaryToAPICommit(cs *domain.CommitSummary, repo string, issueRepos domain.IssueRepoAllowlist) *api.Commit {
 	sha := cs.Sha
 	link := cs.URL
 	if link == "" {
 		link = domain.CommitURL(repo, cs.Sha)
 	}
 	c := api.Commit{
-		Sha:  &sha,
-		Link: &link,
+		Sha:        &sha,
+		Link:       &link,
+		References: issueLinksToAPI(issueRepos.Links(cs.References)),
 	}
 	if cs.Message != "" {
 		c.Message = &cs.Message

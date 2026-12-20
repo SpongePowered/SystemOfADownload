@@ -191,6 +191,15 @@ func (a *ChangelogActivities) GetPreviousVersionCommit(ctx context.Context, inpu
 			return nil, fmt.Errorf("unmarshaling previous version commit_body: %w", err)
 		}
 	}
+	// This result lands in workflow history. Callers only read the head SHA,
+	// repository, enrichment marker and submodule SHAs, so the changelog (the
+	// bulk of the body) and the issue references (untrusted GitHub titles)
+	// stay out of it.
+	info.Changelog = nil
+	info.References = nil
+	for i := range info.Submodules {
+		info.Submodules[i].References = nil
+	}
 
 	return &GetPreviousVersionCommitOutput{
 		Found:      true,
@@ -257,6 +266,9 @@ func (a *ChangelogActivities) StoreChangelog(ctx context.Context, input StoreCha
 		// A recomputed changelog introduces a fresh author set. Clear the
 		// marker so the durable resolver revisits this version.
 		info.AuthorResolution = nil
+		// Its commits are new objects with no references yet, so the issue
+		// reference resolver has to revisit the version as well.
+		info.IssueResolution = nil
 		// Only clear pending_predecessor status; preserve error statuses
 		// (e.g., error_commit_not_found from Phase 1).
 		if info.ChangelogStatus == "pending_predecessor" {

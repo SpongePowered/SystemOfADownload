@@ -21,6 +21,7 @@ import (
 	"github.com/spongepowered/systemofadownload/api"
 	"github.com/spongepowered/systemofadownload/internal/app"
 	"github.com/spongepowered/systemofadownload/internal/dbpool"
+	"github.com/spongepowered/systemofadownload/internal/domain"
 	"github.com/spongepowered/systemofadownload/internal/httpapi"
 	"github.com/spongepowered/systemofadownload/internal/otelsetup"
 	"github.com/spongepowered/systemofadownload/internal/repository"
@@ -33,6 +34,7 @@ type Config struct {
 	TemporalHostPort string
 	AdminTokens      []string
 	SyncTokens       []string
+	IssueRepos       domain.IssueRepoAllowlist
 }
 
 func NewConfig() *Config {
@@ -54,12 +56,20 @@ func NewConfig() *Config {
 	adminTokens := splitTokens(os.Getenv("ADMIN_API_TOKEN"))
 	syncTokens := splitTokens(os.Getenv("SYNC_API_TOKEN"))
 
+	issueRepos, issueReposSource, err := domain.ParseIssueRepoAllowlist(os.Getenv("ISSUE_REFERENCE_REPOS"))
+	if err != nil {
+		slog.Error("ISSUE_REFERENCE_REPOS is malformed; issue references are not returned", "error", err)
+	}
+	slog.Info("issue reference repositories", //nolint:gosec // operator-set, grammar-validated values logged as structured attributes
+		"source", issueReposSource, "repositories", issueRepos.Entries())
+
 	return &Config{
 		Port:             port,
 		DatabaseURL:      dbURL,
 		TemporalHostPort: temporalHost,
 		AdminTokens:      adminTokens,
 		SyncTokens:       syncTokens,
+		IssueRepos:       issueRepos,
 	}
 }
 
@@ -101,18 +111,37 @@ func EnsureGitHubAuthorResolutionSchedule(
 	lc fx.Lifecycle,
 	schedules client.ScheduleClient,
 ) {
+	ensureSchedule(lc, schedules, "GitHub author resolution", httpapi.NewGitHubAuthorResolutionScheduleOptions())
+}
+
+// EnsureGitHubIssueReferenceSchedule creates the singleton issue reference
+// schedule at startup, with the same non-fatal failure handling as
+// EnsureGitHubAuthorResolutionSchedule.
+func EnsureGitHubIssueReferenceSchedule(
+	lc fx.Lifecycle,
+	schedules client.ScheduleClient,
+) {
+	ensureSchedule(lc, schedules, "GitHub issue reference", httpapi.NewGitHubIssueReferenceScheduleOptions())
+}
+
+func ensureSchedule(
+	lc fx.Lifecycle,
+	schedules client.ScheduleClient,
+	name string,
+	options client.ScheduleOptions, //nolint:gocritic // matches ScheduleClient.Create, which takes it by value
+) {
 	lc.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
-			_, err := schedules.Create(ctx, httpapi.NewGitHubAuthorResolutionScheduleOptions())
+			_, err := schedules.Create(ctx, options)
 			switch {
 			case err == nil:
-				slog.InfoContext(ctx, "created GitHub author resolution schedule")
+				slog.InfoContext(ctx, "created "+name+" schedule")
 			case errors.Is(err, temporal.ErrScheduleAlreadyRunning):
 				// Create never updates: spec changes in code do not reach an
 				// existing schedule.
-				slog.InfoContext(ctx, "GitHub author resolution schedule already exists; leaving it untouched")
+				slog.InfoContext(ctx, name+" schedule already exists; leaving it untouched")
 			default:
-				slog.ErrorContext(ctx, "failed to create GitHub author resolution schedule", "error", err)
+				slog.ErrorContext(ctx, "failed to create "+name+" schedule", "error", err)
 			}
 			return nil
 		},
@@ -242,13 +271,16 @@ func main() {
 				return c.ScheduleClient()
 			},
 			app.NewService,
-			httpapi.NewHandler,
+			func(cfg *Config, service *app.Service, workflows httpapi.WorkflowStarter, schedules client.ScheduleClient) *httpapi.Handler {
+				return httpapi.NewHandler(service, workflows, schedules).WithIssueRepos(cfg.IssueRepos)
+			},
 			NewMux,
 			NewHTTPServer,
 		),
 		fx.Invoke(
 			func(*http.Server) {},
 			EnsureGitHubAuthorResolutionSchedule,
+			EnsureGitHubIssueReferenceSchedule,
 		),
 	).Run()
 }

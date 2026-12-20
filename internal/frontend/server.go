@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/spongepowered/systemofadownload/internal/app"
+	"github.com/spongepowered/systemofadownload/internal/domain"
 )
 
 //go:embed static/css/* static/fonts/* static/js/* static/favicon.ico
@@ -25,6 +26,10 @@ type ServerConfig struct {
 	// Typically a Kubernetes ConfigMap binaryData mount, flat layout,
 	// keys matching the bare basenames in sponsors.json.
 	SponsorsAssetsDir string
+	// IssueRepos lists the repositories whose issue references may be shown.
+	// A stored reference to anything else is dropped at render time, so an
+	// empty list hides every reference.
+	IssueRepos domain.IssueRepoAllowlist
 }
 
 // Server holds the frontend HTTP handlers and their dependencies.
@@ -35,6 +40,7 @@ type Server struct {
 	platforms         []PlatformConfig
 	sponsorsJSON      template.JS
 	sponsorsAssetsDir string
+	issueRepos        domain.IssueRepoAllowlist
 }
 
 // NewServer creates a new frontend server. Sponsor configuration is loaded
@@ -66,6 +72,7 @@ func NewServer(service *app.Service, cfg ServerConfig) (*Server, error) {
 		platforms:         defaultPlatforms(),
 		sponsorsJSON:      sponsorsJSON,
 		sponsorsAssetsDir: cfg.SponsorsAssetsDir,
+		issueRepos:        cfg.IssueRepos,
 	}, nil
 }
 

@@ -195,6 +195,45 @@ ON CONFLICT (author_email) DO UPDATE SET
     updated_at = NOW()
 RETURNING *;
 
+-- The predicate must stay identical to idx_versions_issue_refs_unresolved,
+-- including the literal schema version, or the partial index is not used.
+-- Guarded by TestIssueResolutionSchemaMatchesSQL.
+-- name: ListVersionsNeedingIssueResolution :many
+SELECT id
+FROM artifact_versions
+WHERE commit_body->>'enrichedAt' IS NOT NULL
+  AND COALESCE((commit_body->'issueResolution'->>'schema')::int, 0) < 1
+  AND (sqlc.narg('before_id')::bigint IS NULL OR id < sqlc.narg('before_id'))
+ORDER BY id DESC
+LIMIT sqlc.arg('page_size');
+
+-- Expired misses are left out so they are looked up again. Suppressed rows
+-- are always returned: a takedown must win even after its row expired.
+-- name: GetGitHubIssueCacheBatch :many
+SELECT * FROM github_issue_cache
+WHERE ref_key = ANY(sqlc.arg('ref_keys')::text[])
+  AND (suppressed OR expires_at IS NULL OR expires_at > NOW());
+
+-- suppressed is deliberately absent from the update list: a takedown must
+-- survive the next lookup of the same issue. It is returned so a lookup that
+-- raced a takedown still treats the key as a miss.
+-- name: UpsertGitHubIssueCache :one
+INSERT INTO github_issue_cache (ref_key, kind, title, issue_created_at, expires_at)
+VALUES (
+    LOWER(sqlc.arg('ref_key')),
+    sqlc.narg('kind'),
+    sqlc.narg('title'),
+    sqlc.narg('issue_created_at'),
+    sqlc.narg('expires_at')
+)
+ON CONFLICT (ref_key) DO UPDATE SET
+    kind = EXCLUDED.kind,
+    title = EXCLUDED.title,
+    issue_created_at = EXCLUDED.issue_created_at,
+    expires_at = EXCLUDED.expires_at,
+    updated_at = NOW()
+RETURNING suppressed;
+
 -- name: CreateArtifactVersionTag :one
 INSERT INTO artifact_versioned_tags (artifact_version_id, tag_key, tag_value)
 VALUES ($1, $2, $3)

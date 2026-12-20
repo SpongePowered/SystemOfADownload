@@ -44,6 +44,11 @@ type CommitInfo struct {
 	EnrichedAt string            `json:"enrichedAt,omitempty"`
 	// AuthorResolution marks completion of durable GitHub author resolution.
 	AuthorResolution *AuthorResolution `json:"authorResolution,omitempty"`
+	// References are the issue and pull request references found in Message
+	// and Body that resolved to something in an allowlisted repository.
+	References []IssueReference `json:"references,omitempty"`
+	// IssueResolution marks completion of issue reference resolution.
+	IssueResolution *IssueResolution `json:"issueResolution,omitempty"`
 
 	// ChangelogStatus tracks pending changelog computation.
 	// "pending_predecessor" means N-1 was not yet enriched.
@@ -87,6 +92,8 @@ type SubmoduleCommit struct {
 	Message    string        `json:"message,omitempty"`
 	Author     *CommitAuthor `json:"author,omitempty"`
 	CommitDate string        `json:"commitDate,omitempty"`
+	// References are the resolved issue references found in Message.
+	References []IssueReference `json:"references,omitempty"`
 }
 
 // Changelog holds the list of commits between two consecutive versions.
@@ -104,6 +111,8 @@ type CommitSummary struct {
 	Body       string        `json:"body,omitempty"`
 	Author     *CommitAuthor `json:"author,omitempty"`
 	CommitDate string        `json:"commitDate,omitempty"`
+	// References are the resolved issue references found in Message and Body.
+	References []IssueReference `json:"references,omitempty"`
 }
 
 // CommitURL builds a GitHub commit URL from a repository URL and SHA.

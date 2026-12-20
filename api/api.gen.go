@@ -20,6 +20,24 @@ const (
 	BearerAuthScopes = "bearerAuth.Scopes"
 )
 
+// Defines values for IssueReferenceKind.
+const (
+	Issue IssueReferenceKind = "issue"
+	Pull  IssueReferenceKind = "pull"
+)
+
+// Valid indicates whether the value is a known member of the IssueReferenceKind enum.
+func (e IssueReferenceKind) Valid() bool {
+	switch e {
+	case Issue:
+		return true
+	case Pull:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for VersionSchemaVariantsSegmentsParseAs.
 const (
 	Dotted    VersionSchemaVariantsSegmentsParseAs = "dotted"
@@ -126,7 +144,13 @@ type Commit struct {
 	CommitDate *openapi_types.Date `json:"commitDate,omitempty"`
 	Link       *string             `json:"link,omitempty"`
 	Message    *string             `json:"message,omitempty"`
-	Sha        *string             `json:"sha,omitempty"`
+
+	// References Issues and pull requests referenced by the commit message that
+	// resolved to an existing item in a repository this deployment
+	// lists. Omitted when there are none, or when resolution has not
+	// run for this version yet.
+	References *[]IssueReference `json:"references,omitempty"`
+	Sha        *string           `json:"sha,omitempty"`
 }
 
 // Group defines model for Group.
@@ -152,6 +176,27 @@ type GroupArtifacts struct {
 type Groups struct {
 	Groups []Group `json:"groups"`
 }
+
+// IssueReference defines model for IssueReference.
+type IssueReference struct {
+	Kind   IssueReferenceKind `json:"kind"`
+	Number int                `json:"number"`
+
+	// Repo The repository the reference resolved to. This can differ from
+	// the name written in the commit message: SpongePowered renamed
+	// repositories, so an old "SpongeCommon#182" resolves to
+	// "SpongePowered/Sponge".
+	Repo string `json:"repo"`
+
+	// Title The issue title as it was on GitHub when the reference was
+	// resolved. Untrusted text written by whoever opened the issue:
+	// escape it before rendering.
+	Title *string `json:"title,omitempty"`
+	Url   string  `json:"url"`
+}
+
+// IssueReferenceKind defines model for IssueReference.Kind.
+type IssueReferenceKind string
 
 // VersionInfo defines model for VersionInfo.
 type VersionInfo struct {

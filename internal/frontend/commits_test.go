@@ -150,7 +150,7 @@ func TestDownloadsChangelogExpandControls(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			commits, submodules, _ := parseCommitBody(raw)
+			commits, submodules, _ := parseCommitBody(raw, domain.IssueRepoAllowlist{})
 			page := &DownloadsPage{
 				Platform: PlatformConfig{ID: "spongevanilla"},
 				Builds:   []BuildDetail{{Version: "1.0", Commits: commits, Submodules: submodules}},

@@ -66,6 +66,25 @@ GitHubAuthorResolutionWorkflow (singleton schedule, every 2m)
 
 Keeping this workflow separate means Sonatype ingestion and git enrichment remain pure database/local-git operations. A GitHub outage or rate limit delays username resolution without delaying version ingestion, and unresolved historical rows are retried by later scheduled runs.
 
+Issue reference resolution is a second, equally independent workflow of the same shape:
+
+```
+GitHubIssueReferenceWorkflow (singleton schedule, every 2m)
+ ├── FetchVersionsNeedingIssueResolution (DB: newest 50 IDs, marker missing or stale;
+ │                                        empty while no token or allowlist "none")
+ ├── ResolveIssueReferencesBatch (heartbeat-enabled, one version at a time)
+ │    ├── find #N / Repo#N / Owner/Repo#N / GitHub issue URLs in commit text
+ │    ├── canonicalise renamed repositories, drop anything not allowlisted
+ │    ├── confirm each referenced repository is public (guard, 10m memo)
+ │    ├── read/write the persistent github_issue_cache
+ │    ├── query the GitHub issues API for uncached keys
+ │    └── lock and merge artifact_versions.commit_body (JSONB)
+ └── ContinueAsNew with the next keyset cursor
+      (also past a page that failed every attempt, unless it was rate limited)
+```
+
+It shares the GitHub token and the `artifact_versions` row lock with author resolution, and nothing else: its own marker, schedule and cache. Either workflow can be paused, fail or be absent without affecting the other.
+
 ## Worker Deployment Versioning
 
 The worker uses Temporal's [Worker Deployment Versioning](https://docs.temporal.io/workers#worker-versioning) to enable safe rolling updates. Each worker binary identifies itself with a deployment name and build ID, allowing Temporal to route workflows to compatible workers.
@@ -73,7 +92,8 @@ The worker uses Temporal's [Worker Deployment Versioning](https://docs.temporal.
 **Configuration (env vars):**
 - `BUILD_ID` (required) — image tag or version identifier, set by the deployment pipeline. The worker will refuse to start if this is empty.
 - `POD_NAME` (optional) — Kubernetes pod name, used as the Temporal client `Identity` for traceability in the Temporal UI.
-- `GITHUB_TOKEN` (optional) — authenticates commit-author lookups for higher API limits and private repositories. Public GitHub repositories are queried without authentication when unset.
+- `GITHUB_TOKEN` (optional) — authenticates commit-author lookups for higher API limits and private repositories. Public GitHub repositories are queried without authentication when unset. Issue reference resolution does nothing without it.
+- `ISSUE_REFERENCE_REPOS` (optional, also read by the server and the frontend) — comma-separated `owner/repo` list of repositories whose issues may be looked up and shown. Unset or empty uses the built-in default; `none` switches the feature off. See [GitHub Issue Reference Resolution](#github-issue-reference-resolution).
 
 **Worker registration:**
 ```go
@@ -284,6 +304,130 @@ In every case no marker is stamped on the failed page, so nothing is lost and a 
 
 The activity returns counts only — versions stamped, authors resolved, authors unresolved — so commit bodies never enter workflow history.
 
+## GitHub Issue Reference Resolution
+
+`GitHubIssueReferenceWorkflow` finds issue and pull request references in stored commit messages, resolves each to the issue it meant when the commit was written, and stores the result beside the commit. The downloads page shows them as chips after the commit message, with the issue title as a tooltip; the HTTP API returns them as `references` on each commit.
+
+Commit `message` and `body` are never rewritten. The workflow only adds a `references` array to each commit and an `issueResolution` marker to the version.
+
+| Setting | Value |
+|---------|-------|
+| Schedule ID | `github-issue-reference-resolution` |
+| Interval | 2 minutes (±15s jitter) |
+| Overlap policy | `SKIP` |
+| Workflow execution timeout | 2 hours, for the whole `ContinueAsNew` chain |
+| Task queue | `version-sync` |
+| Initial state | Running; does nothing until `GITHUB_TOKEN` is set on the worker |
+
+A version is eligible as soon as enrichment stamps `enrichedAt`, and again whenever `StoreChangelog` recomputes its changelog (which clears both the author and the issue marker). There is no signal or child-workflow coupling to enrichment or to author resolution.
+
+### What counts as a reference
+
+- Shorthand: `#N`, `Repo#N`, `Owner/Repo#N`, with `N` from 1 to 99999.
+- Full URLs: `https://github.com/{owner}/{repo}/issues/{N}` and `.../pull/{N}`. The host must be exactly `github.com`.
+- Scanned text: the head commit's message and body, submodule head messages, and every changelog commit message, including nested submodule changelogs.
+- At most 50 distinct references per commit and 500 per version; extras stay plain text.
+
+A bare `#N` belongs to the repository the commit lives in. `Repo#N` borrows that repository's owner.
+
+### Renamed repositories
+
+SpongePowered renamed repositories, so the same written name means different repositories in different years. Names **written in commit text** are resolved by the commit's author date:
+
+| Written | Commit date | Resolves to |
+|---------|-------------|-------------|
+| `SpongePowered/SpongeCommon` | any | `SpongePowered/Sponge` |
+| `SpongePowered/Sponge` | before 2016-01-01 | `SpongePowered/SpongeForge` |
+| `SpongePowered/Sponge` | 2020-12-01 or later | `SpongePowered/Sponge` |
+| `SpongePowered/Sponge` | in between, or no date | not resolved |
+
+The date rules never apply to the repository a commit **lives in**. That value comes from the artifact's registered repositories or the recorded submodule URL, so it is an identity, not something someone typed. Only the `SpongeCommon → Sponge` row applies to it, which is what makes bare `#N` in legacy `SpongeCommon.git` submodule commits resolvable.
+
+A reference is dropped when the issue was created more than 14 days after the commit: an issue cannot be referenced before it exists. This catches a bare `#N` that meant a sibling repository whose number was simply not taken yet in this one. The activity reports how many it dropped (`droppedByDate`). A bare `#N` that meant another repository, where this repository's #N already existed, cannot be detected and resolves to the wrong issue.
+
+### Repository allowlist
+
+`ISSUE_REFERENCE_REPOS` is read by the worker, the server and the frontend.
+
+| Value | Meaning |
+|-------|---------|
+| unset or empty | the default list: `SpongePowered/Sponge`, `SpongeForge`, `SpongeVanilla`, `SpongeAPI`, `Mixin`, and `MinecraftForge/MinecraftForge` |
+| `none` | nothing is looked up and nothing is shown |
+| `owner/repo,owner/repo,...` | exactly those repositories (at most 32, matched case-insensitively) |
+| malformed | logged as an error and treated as `none`; the binary still starts |
+
+Each binary logs its effective list at startup (`issue reference repositories`). The worker's copy decides what is looked up; the server's and frontend's copies decide what is shown, and each drops any stored reference to a repository it does not list. Set all three from one IaC value.
+
+**Public-only guard.** Before the worker uses a listed repository for a version, it asks `GET /repos/{owner}/{repo}` and proceeds only when GitHub reports `private: false` under exactly that name. The answer is reused for 10 minutes. A repository that fails is neither looked up, read from the cache nor stored, and a warning is logged. This keeps a token that can read private repositories from publishing their issue titles when a private repository is listed by mistake. The guard does not reach references already stored; see the runbook below.
+
+Titles are shown for every listed repository, including ones SpongePowered does not moderate.
+
+### Cache
+
+`github_issue_cache` holds one row per issue, keyed by lowercase `owner/repo#number`.
+
+- **Hits never expire.** A title is a snapshot taken at resolution; a later edit on GitHub does not propagate, and a re-merge costs no API calls.
+- A 404/410 is remembered for 30 days. A redirect (transferred issue), a 403 that is not a rate limit, or an undecodable response is remembered for 1 day.
+- `suppressed = true` is a takedown: the key merges as a miss. Rows are never deleted for a takedown, and a later lookup of the same issue leaves the flag alone.
+- Titles are sanitised before they are stored: control and format characters (including bidirectional overrides) removed, whitespace collapsed, capped at 200 characters.
+
+Redirects are never followed, so a lookup cannot leave the repository it named. A transferred issue is therefore not linked.
+
+### Failure handling
+
+| Condition | Outcome |
+|-----------|---------|
+| Issue missing, moved, or otherwise unusable | Cached as a miss; the version is still stamped |
+| Transport error, 5xx, bad credentials | Activity fails and is retried (5 attempts). After the last attempt the workflow logs it and continues past the page; those versions keep no marker and are retried by the next chain |
+| Rate limited, or fewer than 500 requests left in the hour | Activity fails with `GithubRateLimit` and a retry delay until the reset. After the last attempt the chain ends; the next tick resumes from the cache |
+| `GITHUB_TOKEN` unset, or allowlist `none` | The fetch activity returns an empty page; versions stay unstamped |
+| Version deleted, or `commit_body` no longer parses | Logged and skipped |
+| `commit_body` changed between the lookups and the row lock | Marker left off; the next tick retries |
+
+The 500-request floor leaves budget for author resolution, which shares the token. Activities exchange version IDs and counts only; errors from the GitHub client carry a status code and request id, never a response body.
+
+### Marker and index
+
+```json
+{ "at": "2026-11-17T01:00:00Z", "schema": 1, "references": 7 }
+```
+
+`schema` is the version of the resolution logic. Raising `domain.IssueResolutionSchema` re-merges the whole history from the cache on the next run; it needs migrations replacing `idx_versions_issue_refs_unresolved` (see [Index Migrations](#index-migrations)), because the literal is duplicated in the index and in `ListVersionsNeedingIssueResolution` (guarded by `TestIssueResolutionSchemaMatchesSQL`).
+
+### Operations
+
+**Rollout order:** migrations `000010` and `000011` → worker (promoted as the current build) → server (creates the schedule) → frontend. A scheduled run that starts before the new worker build is promoted waits on a build without this workflow and, with `SKIP`, hides later ticks until promotion or the 2 hour timeout.
+
+**Kill switch:** set `ISSUE_REFERENCE_REPOS=none` on the frontend and server. Pausing the schedule does not hide anything: stored references keep rendering.
+
+**Take down one title:**
+
+1. If urgent, set `ISSUE_REFERENCE_REPOS=none` on the frontend and server and confirm it in their startup logs.
+2. Pause the schedule and wait for the running chain to finish, so no merge holding the old title in memory writes it back.
+3. `UPDATE github_issue_cache SET suppressed = true WHERE ref_key = lower('<owner/repo#n>');`
+4. `UPDATE artifact_versions SET commit_body = commit_body - 'issueResolution' WHERE commit_body ? 'issueResolution';`
+5. Unpause, wait for the chain to drain, verify, and put `ISSUE_REFERENCE_REPOS` back.
+
+Step 4 clears every marker (a few thousand row rewrites, well under a second) instead of trying to select the affected versions; the re-merge reads hits from the cache and makes no API calls for them. Copies already fetched through the public API cannot be recalled.
+
+**A listed repository went private:**
+
+1. Remove it from `ISSUE_REFERENCE_REPOS` on the frontend and server. Its chips stop rendering.
+2. Remove it on the worker; pause the schedule and wait for the running chain.
+3. `UPDATE github_issue_cache SET suppressed = true WHERE starts_with(ref_key, lower('<owner/repo>#'));`
+4. Clear the markers (step 4 above), unpause, and let the chain drain. The re-merge drops the stored references.
+
+**Change the allowlist:** roll the new value to all three binaries and check each startup log line. After adding a repository, clear the markers to pick up references that were rejected before. After removing one, roll the frontend and server first, then the worker, then clear the markers so a later configuration regression cannot bring the chips back.
+
+**Pause without losing progress:**
+
+```bash
+temporal schedule pause \
+  --schedule-id github-issue-reference-resolution \
+  --namespace <namespace> \
+  --address <host>
+```
+
 ## On-Demand Sync Trigger
 
 The `POST /groups/{groupID}/artifacts/{artifactID}/sync` endpoint triggers a schedule immediately. The query parameter `source` chooses which schedule to fire:
@@ -329,6 +473,7 @@ jobs:
 | Fast schedule (2m) | VersionSyncWorkflow | `BUFFER_ONE` | Queue one run if current sync still running |
 | Full schedule (1h) | VersionSyncWorkflow | `SKIP` | Drop the tick if a previous full run is still going |
 | GitHub author schedule (2m) | GitHubAuthorResolutionWorkflow | `SKIP` | Drop the tick while the singleton backfill/resolution chain is still running |
+| GitHub issue reference schedule (2m) | GitHubIssueReferenceWorkflow | `SKIP` | Drop the tick while the singleton backfill/resolution chain is still running |
 | `POST .../sync` | VersionSyncWorkflow | — | Fires target schedule (default: fast; `?source=search` for full) |
 | `PutArtifactSchema` | VersionOrderingWorkflow | `TERMINATE_EXISTING` | Cancel stale run, restart with new schema |
 
@@ -428,6 +573,7 @@ Activities are grouped into structs by responsibility, each with explicit depend
 | `VersionOrderingActivities` | Repository, HTTP client | Schema loading, manifest fetching, ordering, tag storage |
 | `ChangelogActivities` | Repository | Fetch versions for enrichment, store enriched commits, store changelogs |
 | `GitHubAuthorResolutionActivities` | Repository, GitHub client | Discover unresolved versions, cache author lookups, and merge usernames |
+| `IssueReferenceActivities` | Repository, GitHub client, repository allowlist | Discover unresolved versions, cache issue lookups, and merge issue references |
 | `GitActivities` | GitCacheManager | Local activities: clone/fetch repos, git show, resolve submodules, git log |
 
 All activity structs are registered on the worker via `w.RegisterActivity(struct)`, which auto-registers all exported methods.
@@ -470,7 +616,7 @@ migrate -path db/migrations -database "$DATABASE_URL" down 1    # DROP INDEX CON
 migrate -path db/migrations -database "$DATABASE_URL" up
 ```
 
-For a failed concurrent drop (`000009`), `force` the version before it and run `up`; the drop is `IF EXISTS`. Forcing past a failed build instead is caught for the author index: the swap in `000008` refuses an invalid index.
+For a failed concurrent drop (`000009`), `force` the version before it and run `up`; the drop is `IF EXISTS`. Forcing past a failed build instead is caught for the author index: the swap in `000008` refuses an invalid index. Nothing follows `000011` to catch it, so check `pg_index.indisvalid` for `idx_versions_issue_refs_unresolved` if that one was forced.
 
 ## Running Locally
 

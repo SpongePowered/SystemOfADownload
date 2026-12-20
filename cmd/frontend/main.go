@@ -19,6 +19,7 @@ import (
 
 	"github.com/spongepowered/systemofadownload/internal/app"
 	"github.com/spongepowered/systemofadownload/internal/dbpool"
+	"github.com/spongepowered/systemofadownload/internal/domain"
 	"github.com/spongepowered/systemofadownload/internal/frontend"
 	"github.com/spongepowered/systemofadownload/internal/otelsetup"
 	"github.com/spongepowered/systemofadownload/internal/repository"
@@ -29,6 +30,7 @@ type Config struct {
 	DatabaseURL       string
 	SponsorsCfgPath   string
 	SponsorsAssetsDir string
+	IssueRepos        domain.IssueRepoAllowlist
 }
 
 func NewConfig() *Config {
@@ -42,11 +44,19 @@ func NewConfig() *Config {
 		dbURL = "postgres://postgres:password@localhost:5432/postgres?sslmode=disable" //nolint:gosec // development default
 	}
 
+	issueRepos, issueReposSource, err := domain.ParseIssueRepoAllowlist(os.Getenv("ISSUE_REFERENCE_REPOS"))
+	if err != nil {
+		slog.Error("ISSUE_REFERENCE_REPOS is malformed; issue references are hidden", "error", err)
+	}
+	slog.Info("issue reference repositories", //nolint:gosec // operator-set, grammar-validated values logged as structured attributes
+		"source", issueReposSource, "repositories", issueRepos.Entries())
+
 	return &Config{
 		Port:              port,
 		DatabaseURL:       dbURL,
 		SponsorsCfgPath:   os.Getenv("SPONSORS_CONFIG_PATH"),
 		SponsorsAssetsDir: os.Getenv("SPONSORS_ASSETS_DIR"),
+		IssueRepos:        issueRepos,
 	}
 }
 
@@ -57,6 +67,7 @@ func NewFrontendServer(cfg *Config, service *app.Service) (*frontend.Server, err
 	return frontend.NewServer(service, frontend.ServerConfig{
 		SponsorsCfgPath:   cfg.SponsorsCfgPath,
 		SponsorsAssetsDir: cfg.SponsorsAssetsDir,
+		IssueRepos:        cfg.IssueRepos,
 	})
 }
 

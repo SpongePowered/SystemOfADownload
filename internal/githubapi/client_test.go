@@ -109,11 +109,16 @@ func TestClientResolveUsernameFallbacks(t *testing.T) {
 		body       string
 		want       string
 		wantErr    bool
+		// wantRateLimit is whether the error must be a *RateLimitError.
+		wantRateLimit bool
 	}{
 		{name: "unassociated commit", statusCode: http.StatusOK, body: `{"author":null}`},
 		{name: "commit not found", statusCode: http.StatusNotFound},
-		{name: "rate limited", statusCode: http.StatusForbidden, body: `{"message":"rate limit exceeded"}`, wantErr: true},
-		{name: "secondary rate limited", statusCode: http.StatusTooManyRequests, body: `{"message":"abuse detection"}`, wantErr: true},
+		{name: "rate limited", statusCode: http.StatusForbidden, body: `{"message":"rate limit exceeded"}`, wantErr: true, wantRateLimit: true},
+		{name: "secondary rate limited", statusCode: http.StatusTooManyRequests, body: `{"message":"abuse detection"}`, wantErr: true, wantRateLimit: true},
+		// GitHub sends X-RateLimit-Reset on every response, so a 403 with
+		// budget left is a permission answer, not a rate limit.
+		{name: "forbidden with budget left", statusCode: http.StatusForbidden, body: `{"message":"Resource not accessible"}`, wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -121,6 +126,11 @@ func TestClientResolveUsernameFallbacks(t *testing.T) {
 			t.Parallel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				if tt.name == "rate limited" {
+					w.Header().Set("X-RateLimit-Remaining", "0")
+					w.Header().Set("X-RateLimit-Reset", "2000000000")
+				}
+				if tt.name == "forbidden with budget left" {
+					w.Header().Set("X-RateLimit-Remaining", "4990")
 					w.Header().Set("X-RateLimit-Reset", "2000000000")
 				}
 				// Secondary limits send Retry-After and no X-RateLimit-Reset.
@@ -145,11 +155,9 @@ func TestClientResolveUsernameFallbacks(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("ResolveUsername() = %q, want %q", got, tt.want)
 			}
-			if tt.wantErr {
-				var rateLimitErr *githubapi.RateLimitError
-				if !errors.As(err, &rateLimitErr) {
-					t.Fatalf("error = %T, want *githubapi.RateLimitError", err)
-				}
+			var rateLimitErr *githubapi.RateLimitError
+			if got := errors.As(err, &rateLimitErr); got != tt.wantRateLimit {
+				t.Fatalf("error %v (%T) is a rate limit = %v, want %v", err, err, got, tt.wantRateLimit)
 			}
 		})
 	}

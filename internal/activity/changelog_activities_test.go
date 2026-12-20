@@ -121,9 +121,13 @@ func TestFetchVersionsForEnrichment(t *testing.T) {
 func TestGetPreviousVersionCommit(t *testing.T) {
 	t.Parallel()
 
+	untrusted := []domain.IssueReference{{Raw: "#1", Repo: "SpongePowered/Sponge", Number: 1, Kind: "issue", Title: "untrusted"}}
 	enrichedJSON, _ := json.Marshal(domain.CommitInfo{
 		Sha: "abc123", Repository: "https://github.com/SpongePowered/SpongeVanilla",
 		EnrichedAt: "2026-03-22T12:00:00Z",
+		References: untrusted,
+		Submodules: []domain.SubmoduleCommit{{Repository: "https://github.com/SpongePowered/SpongeAPI.git", Sha: "sub", References: untrusted}},
+		Changelog:  &domain.Changelog{Commits: []domain.CommitSummary{{Sha: "abc123", References: untrusted}}},
 	})
 
 	tests := []struct {
@@ -211,6 +215,18 @@ func TestGetPreviousVersionCommit(t *testing.T) {
 			if tt.wantFound && got.CommitInfo.Sha != tt.wantSha {
 				t.Errorf("SHA: want %s, got %s", tt.wantSha, got.CommitInfo.Sha)
 			}
+			if tt.wantFound {
+				// The result is recorded in workflow history: no changelog
+				// bulk, no GitHub-supplied titles, but the submodule SHAs the
+				// callers diff against must survive.
+				info := got.CommitInfo
+				if info.Changelog != nil || info.References != nil {
+					t.Errorf("changelog or references leaked into the activity result: %+v", info)
+				}
+				if len(info.Submodules) != 1 || info.Submodules[0].Sha != "sub" || info.Submodules[0].References != nil {
+					t.Errorf("Submodules = %+v, want the SHA kept and references stripped", info.Submodules)
+				}
+			}
 		})
 	}
 }
@@ -253,14 +269,18 @@ func TestStoreChangelogLocksVersionBeforeMerge(t *testing.T) {
 	)
 	tx.EXPECT().GetArtifactVersionForUpdate(mock.Anything, int64(10)).
 		Return(db.ArtifactVersion{
-			ID:         10,
-			CommitBody: []byte(`{"sha":"abc","enrichedAt":"2026-07-27T00:00:00Z","authorResolution":{"at":"2026-07-27T01:00:00Z","unresolved":0,"schema":1}}`),
+			ID: 10,
+			CommitBody: []byte(`{"sha":"abc","enrichedAt":"2026-07-27T00:00:00Z",` +
+				`"authorResolution":{"at":"2026-07-27T01:00:00Z","unresolved":0,"schema":1},` +
+				`"issueResolution":{"at":"2026-07-27T01:00:00Z","schema":1,"references":2}}`),
 		}, nil)
 	tx.EXPECT().UpdateArtifactVersionCommitBody(mock.Anything, mock.MatchedBy(
 		func(params db.UpdateArtifactVersionCommitBodyParams) bool {
 			var info domain.CommitInfo
+			// Both resolvers must revisit a version whose changelog changed.
 			return json.Unmarshal(params.CommitBody, &info) == nil &&
-				info.AuthorResolution == nil
+				info.AuthorResolution == nil &&
+				info.IssueResolution == nil
 		},
 	)).Return(nil)
 

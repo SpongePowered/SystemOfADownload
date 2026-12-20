@@ -34,6 +34,9 @@ type Querier interface {
 	GetArtifactVersionByID(ctx context.Context, id int64) (ArtifactVersion, error)
 	GetArtifactVersionForUpdate(ctx context.Context, id int64) (ArtifactVersion, error)
 	GetArtifactVersionSchema(ctx context.Context, arg GetArtifactVersionSchemaParams) ([]byte, error)
+	// Expired misses are left out so they are looked up again. Suppressed rows
+	// are always returned: a takedown must win even after its row expired.
+	GetGitHubIssueCacheBatch(ctx context.Context, refKeys []string) ([]GithubIssueCache, error)
 	GetGitHubUserCacheBatch(ctx context.Context, authorEmails []string) ([]GithubUserCache, error)
 	GetGroup(ctx context.Context, mavenID string) (Group, error)
 	// Resolved from the version's current sort_order in one statement: ordering
@@ -81,10 +84,18 @@ type Querier interface {
 	// including the literal schema version, or the partial index is not used.
 	// Guarded by TestAuthorResolutionSchemaMatchesSQL.
 	ListVersionsNeedingGitHubAuthorResolution(ctx context.Context, arg ListVersionsNeedingGitHubAuthorResolutionParams) ([]int64, error)
+	// The predicate must stay identical to idx_versions_issue_refs_unresolved,
+	// including the literal schema version, or the partial index is not used.
+	// Guarded by TestIssueResolutionSchemaMatchesSQL.
+	ListVersionsNeedingIssueResolution(ctx context.Context, arg ListVersionsNeedingIssueResolutionParams) ([]int64, error)
 	UpdateArtifactFields(ctx context.Context, arg UpdateArtifactFieldsParams) (Artifact, error)
 	UpdateArtifactVersionCommitBody(ctx context.Context, arg UpdateArtifactVersionCommitBodyParams) error
 	UpdateArtifactVersionOrder(ctx context.Context, arg UpdateArtifactVersionOrderParams) error
 	UpdateArtifactVersionSchema(ctx context.Context, arg UpdateArtifactVersionSchemaParams) error
+	// suppressed is deliberately absent from the update list: a takedown must
+	// survive the next lookup of the same issue. It is returned so a lookup that
+	// raced a takedown still treats the key as a miss.
+	UpsertGitHubIssueCache(ctx context.Context, arg UpsertGitHubIssueCacheParams) (bool, error)
 	UpsertGitHubUserCache(ctx context.Context, arg UpsertGitHubUserCacheParams) (GithubUserCache, error)
 }
 

@@ -10,20 +10,30 @@ import (
 	"net/url"
 	"path"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
 
-const defaultBaseURL = "https://api.github.com"
+const (
+	defaultBaseURL = "https://api.github.com"
+
+	lookupTimeout = 15 * time.Second
+	// lookupBodyLimit bounds how much of a response is read. A larger body
+	// fails to decode and is treated as unavailable.
+	lookupBodyLimit = 1 << 20
+)
 
 var githubUsernamePattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$`)
 
 // Client resolves Git commit authors to their associated GitHub usernames.
 type Client struct {
 	httpClient *http.Client
-	baseURL    string
-	token      string
+	// lookupClient serves the issue and repository lookups. It never follows
+	// redirects: a transferred issue or a renamed repository answers 3xx, and
+	// following it could read a repository nobody listed.
+	lookupClient *http.Client
+	baseURL      string
+	token        string
 }
 
 // ErrUnauthorized means GitHub rejected the token. Retrying cannot help.
@@ -49,10 +59,18 @@ func NewClientWithBaseURL(httpClient *http.Client, token, baseURL string) *Clien
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
+	lookupClient := *httpClient
+	lookupClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	if lookupClient.Timeout == 0 {
+		lookupClient.Timeout = lookupTimeout
+	}
 	return &Client{
-		httpClient: httpClient,
-		baseURL:    strings.TrimRight(baseURL, "/"),
-		token:      strings.TrimSpace(token),
+		httpClient:   httpClient,
+		lookupClient: &lookupClient,
+		baseURL:      strings.TrimRight(baseURL, "/"),
+		token:        strings.TrimSpace(token),
 	}
 }
 
@@ -103,21 +121,8 @@ func (c *Client) ResolveUsername(ctx context.Context, repoURL, sha, email string
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 		message := fmt.Sprintf("GitHub commit lookup returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
-		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-			// Per GitHub's guidance, Retry-After (secondary/abuse limits) takes
-			// precedence over X-RateLimit-Reset (primary limit exhaustion).
-			if seconds, err := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 64); err == nil {
-				return "", &RateLimitError{
-					ResetAt: time.Now().Add(time.Duration(seconds) * time.Second),
-					Message: message,
-				}
-			}
-			if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
-				return "", &RateLimitError{
-					ResetAt: time.Unix(reset, 0),
-					Message: message,
-				}
-			}
+		if rateLimitErr := rateLimitFromResponse(resp, message, string(body)); rateLimitErr != nil {
+			return "", rateLimitErr
 		}
 		return "", fmt.Errorf("%s", message)
 	}

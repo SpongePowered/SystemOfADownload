@@ -347,6 +347,42 @@ func (q *Queries) GetArtifactVersionSchema(ctx context.Context, arg GetArtifactV
 	return version_schema, err
 }
 
+const getGitHubIssueCacheBatch = `-- name: GetGitHubIssueCacheBatch :many
+SELECT ref_key, kind, title, issue_created_at, suppressed, expires_at, updated_at FROM github_issue_cache
+WHERE ref_key = ANY($1::text[])
+  AND (suppressed OR expires_at IS NULL OR expires_at > NOW())
+`
+
+// Expired misses are left out so they are looked up again. Suppressed rows
+// are always returned: a takedown must win even after its row expired.
+func (q *Queries) GetGitHubIssueCacheBatch(ctx context.Context, refKeys []string) ([]GithubIssueCache, error) {
+	rows, err := q.db.Query(ctx, getGitHubIssueCacheBatch, refKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GithubIssueCache
+	for rows.Next() {
+		var i GithubIssueCache
+		if err := rows.Scan(
+			&i.RefKey,
+			&i.Kind,
+			&i.Title,
+			&i.IssueCreatedAt,
+			&i.Suppressed,
+			&i.ExpiresAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getGitHubUserCacheBatch = `-- name: GetGitHubUserCacheBatch :many
 SELECT author_email, github_username, expires_at, updated_at FROM github_user_cache
 WHERE author_email = ANY($1::text[])
@@ -1022,6 +1058,44 @@ func (q *Queries) ListVersionsNeedingGitHubAuthorResolution(ctx context.Context,
 	return items, nil
 }
 
+const listVersionsNeedingIssueResolution = `-- name: ListVersionsNeedingIssueResolution :many
+SELECT id
+FROM artifact_versions
+WHERE commit_body->>'enrichedAt' IS NOT NULL
+  AND COALESCE((commit_body->'issueResolution'->>'schema')::int, 0) < 1
+  AND ($1::bigint IS NULL OR id < $1)
+ORDER BY id DESC
+LIMIT $2
+`
+
+type ListVersionsNeedingIssueResolutionParams struct {
+	BeforeID *int64
+	PageSize int32
+}
+
+// The predicate must stay identical to idx_versions_issue_refs_unresolved,
+// including the literal schema version, or the partial index is not used.
+// Guarded by TestIssueResolutionSchemaMatchesSQL.
+func (q *Queries) ListVersionsNeedingIssueResolution(ctx context.Context, arg ListVersionsNeedingIssueResolutionParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listVersionsNeedingIssueResolution, arg.BeforeID, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateArtifactFields = `-- name: UpdateArtifactFields :one
 UPDATE artifacts SET
   name = COALESCE($3, name),
@@ -1111,6 +1185,48 @@ type UpdateArtifactVersionSchemaParams struct {
 func (q *Queries) UpdateArtifactVersionSchema(ctx context.Context, arg UpdateArtifactVersionSchemaParams) error {
 	_, err := q.db.Exec(ctx, updateArtifactVersionSchema, arg.GroupID, arg.ArtifactID, arg.VersionSchema)
 	return err
+}
+
+const upsertGitHubIssueCache = `-- name: UpsertGitHubIssueCache :one
+INSERT INTO github_issue_cache (ref_key, kind, title, issue_created_at, expires_at)
+VALUES (
+    LOWER($1),
+    $2,
+    $3,
+    $4,
+    $5
+)
+ON CONFLICT (ref_key) DO UPDATE SET
+    kind = EXCLUDED.kind,
+    title = EXCLUDED.title,
+    issue_created_at = EXCLUDED.issue_created_at,
+    expires_at = EXCLUDED.expires_at,
+    updated_at = NOW()
+RETURNING suppressed
+`
+
+type UpsertGitHubIssueCacheParams struct {
+	RefKey         string
+	Kind           *string
+	Title          *string
+	IssueCreatedAt pgtype.Timestamptz
+	ExpiresAt      pgtype.Timestamptz
+}
+
+// suppressed is deliberately absent from the update list: a takedown must
+// survive the next lookup of the same issue. It is returned so a lookup that
+// raced a takedown still treats the key as a miss.
+func (q *Queries) UpsertGitHubIssueCache(ctx context.Context, arg UpsertGitHubIssueCacheParams) (bool, error) {
+	row := q.db.QueryRow(ctx, upsertGitHubIssueCache,
+		arg.RefKey,
+		arg.Kind,
+		arg.Title,
+		arg.IssueCreatedAt,
+		arg.ExpiresAt,
+	)
+	var suppressed bool
+	err := row.Scan(&suppressed)
+	return suppressed, err
 }
 
 const upsertGitHubUserCache = `-- name: UpsertGitHubUserCache :one
