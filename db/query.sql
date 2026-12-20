@@ -234,13 +234,20 @@ ORDER BY t.artifact_version_id, t.tag_key;
 SELECT * FROM artifact_versions WHERE id = $1;
 
 -- name: ListVersionsNeedingEnrichment :many
+-- A commit that was not found is looked for again once its mark is an hour
+-- old; the interval bounds the cost, since every attempt fetches each
+-- registered repository. enrichedAt is always written as UTC
+-- "YYYY-MM-DDTHH:MI:SSZ", so it compares as text.
 SELECT av.*
 FROM artifact_versions av
 JOIN artifacts a ON av.artifact_id = a.id
 WHERE a.group_id = $1 AND a.artifact_id = $2
   AND av.commit_body IS NOT NULL
   AND av.commit_body->>'sha' IS NOT NULL
-  AND (av.commit_body->>'enrichedAt') IS NULL
+  AND ((av.commit_body->>'enrichedAt') IS NULL
+       OR (av.commit_body->>'changelogStatus' = 'error_commit_not_found'
+           AND av.commit_body->>'enrichedAt'
+               < to_char((NOW() AT TIME ZONE 'UTC') - INTERVAL '1 hour', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))
   AND av.sort_order > 0
 ORDER BY av.sort_order ASC;
 
@@ -256,13 +263,23 @@ WHERE a.group_id = $1 AND a.artifact_id = $2
 ORDER BY av.sort_order ASC;
 
 -- name: GetPreviousVersion :one
-SELECT av.*
-FROM artifact_versions av
-WHERE av.artifact_id = $1
-  AND av.sort_order < $2 AND av.sort_order > 0
-  AND av.commit_body IS NOT NULL
-  AND av.commit_body->>'sha' IS NOT NULL
-ORDER BY av.sort_order DESC
+-- Resolved from the version's current sort_order in one statement: ordering
+-- renumbers sort_order whenever a build is indexed, so a value read earlier
+-- may already belong to another build. A build whose commit was not found
+-- cannot be diffed against and is passed over.
+--
+-- Scalar subqueries rather than a self-join: they are evaluated once, so the
+-- outer scan is an ordered walk of idx_versions_artifact_sort that stops at
+-- the first usable row. The join read every earlier build and sorted them.
+SELECT prev.*
+FROM artifact_versions prev
+WHERE prev.artifact_id = (SELECT cur.artifact_id FROM artifact_versions cur WHERE cur.id = $1)
+  AND prev.sort_order < (SELECT cur.sort_order FROM artifact_versions cur WHERE cur.id = $1)
+  AND prev.sort_order > 0
+  AND prev.commit_body IS NOT NULL
+  AND prev.commit_body->>'sha' IS NOT NULL
+  AND prev.commit_body->>'changelogStatus' IS DISTINCT FROM 'error_commit_not_found'
+ORDER BY prev.sort_order DESC
 LIMIT 1;
 
 -- name: IsVersionEnriched :one

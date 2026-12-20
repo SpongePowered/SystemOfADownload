@@ -3,11 +3,14 @@ package activity_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/temporal"
 
 	"github.com/spongepowered/systemofadownload/internal/activity"
 	"github.com/spongepowered/systemofadownload/internal/db"
@@ -129,14 +132,15 @@ func TestGetPreviousVersionCommit(t *testing.T) {
 		mockSetup func(t *testing.T, m *repomocks.MockRepository)
 		wantFound bool
 		wantSha   string
+		wantErr   string
+		// wantNonRetryable is only checked when wantErr is set.
+		wantNonRetryable bool
 	}{
 		{
 			name:  "returns previous version",
-			input: activity.GetPreviousVersionCommitInput{ArtifactID: 1, SortOrder: 100},
+			input: activity.GetPreviousVersionCommitInput{VersionID: 10},
 			mockSetup: func(t *testing.T, m *repomocks.MockRepository) {
-				m.EXPECT().GetPreviousVersion(t.Context(), db.GetPreviousVersionParams{
-					ArtifactID: 1, SortOrder: 100,
-				}).Return(db.ArtifactVersion{
+				m.EXPECT().GetPreviousVersion(t.Context(), int64(10)).Return(db.ArtifactVersion{
 					ID: 9, Version: "1.12.2-7.4.6", CommitBody: enrichedJSON,
 				}, nil)
 			},
@@ -145,13 +149,34 @@ func TestGetPreviousVersionCommit(t *testing.T) {
 		},
 		{
 			name:  "no previous version returns not found",
-			input: activity.GetPreviousVersionCommitInput{ArtifactID: 1, SortOrder: 1},
+			input: activity.GetPreviousVersionCommitInput{VersionID: 10},
 			mockSetup: func(t *testing.T, m *repomocks.MockRepository) {
-				m.EXPECT().GetPreviousVersion(t.Context(), db.GetPreviousVersionParams{
-					ArtifactID: 1, SortOrder: 1,
-				}).Return(db.ArtifactVersion{}, pgx.ErrNoRows)
+				m.EXPECT().GetPreviousVersion(t.Context(), int64(10)).Return(db.ArtifactVersion{}, pgx.ErrNoRows)
 			},
 			wantFound: false,
+		},
+		{
+			// What a task scheduled with the old {ArtifactID, SortOrder} input
+			// decodes to. The repository must not be asked.
+			name:             "zero version ID is a non-retryable error",
+			input:            activity.GetPreviousVersionCommitInput{},
+			wantErr:          "version ID 0",
+			wantNonRetryable: true,
+		},
+		{
+			name:             "negative version ID is a non-retryable error",
+			input:            activity.GetPreviousVersionCommitInput{VersionID: -4},
+			wantErr:          "version ID -4",
+			wantNonRetryable: true,
+		},
+		{
+			name:  "database error is returned for retry",
+			input: activity.GetPreviousVersionCommitInput{VersionID: 10},
+			mockSetup: func(t *testing.T, m *repomocks.MockRepository) {
+				m.EXPECT().GetPreviousVersion(t.Context(), int64(10)).
+					Return(db.ArtifactVersion{}, errors.New("connection refused"))
+			},
+			wantErr: "connection refused",
 		},
 	}
 
@@ -165,6 +190,17 @@ func TestGetPreviousVersionCommit(t *testing.T) {
 
 			acts := &activity.ChangelogActivities{Repo: mockRepo}
 			got, err := acts.GetPreviousVersionCommit(t.Context(), tt.input)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want one containing %q (result %+v)", err, tt.wantErr, got)
+				}
+				var appErr *temporal.ApplicationError
+				nonRetryable := errors.As(err, &appErr) && appErr.NonRetryable()
+				if nonRetryable != tt.wantNonRetryable {
+					t.Errorf("non-retryable = %v, want %v", nonRetryable, tt.wantNonRetryable)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}

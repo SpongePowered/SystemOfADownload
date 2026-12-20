@@ -309,8 +309,7 @@ func enrichVersionWork(ctx workflow.Context, input EnrichVersionInput) error { /
 		// Get previous version's submodule state
 		var prevResult activity.GetPreviousVersionCommitOutput
 		_ = workflow.ExecuteActivity(actCtx, changelogActs.GetPreviousVersionCommit, activity.GetPreviousVersionCommitInput{
-			ArtifactID: input.ArtifactID,
-			SortOrder:  input.SortOrder,
+			VersionID: input.VersionID,
 		}).Get(ctx, &prevResult)
 
 		prevSubSHAs := make(map[string]string)

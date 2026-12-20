@@ -31,7 +31,7 @@ type Reads interface {
 	GetArtifactVersionSchema(ctx context.Context, arg db.GetArtifactVersionSchemaParams) ([]byte, error)
 	GetGitHubUserCacheBatch(ctx context.Context, authorEmails []string) ([]db.GithubUserCache, error)
 	GetGroup(ctx context.Context, mavenID string) (db.Group, error)
-	GetPreviousVersion(ctx context.Context, arg db.GetPreviousVersionParams) (db.ArtifactVersion, error)
+	GetPreviousVersion(ctx context.Context, id int64) (db.ArtifactVersion, error)
 	GroupExistsByMavenID(ctx context.Context, lower string) (bool, error)
 	IsVersionEnriched(ctx context.Context, id int64) (bool, error)
 	ListArtifactVersionAssets(ctx context.Context, artifactVersionID int64) ([]db.ArtifactVersionedAsset, error)

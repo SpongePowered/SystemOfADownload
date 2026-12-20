@@ -3,7 +3,11 @@ package activity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"go.temporal.io/sdk/temporal"
 
 	"github.com/spongepowered/systemofadownload/internal/db"
 	"github.com/spongepowered/systemofadownload/internal/domain"
@@ -147,8 +151,7 @@ func (a *ChangelogActivities) FetchEnrichedVersions(ctx context.Context, input F
 
 // GetPreviousVersionCommitInput is the input for GetPreviousVersionCommit.
 type GetPreviousVersionCommitInput struct {
-	ArtifactID int64
-	SortOrder  int32
+	VersionID int64
 }
 
 // GetPreviousVersionCommitOutput holds the previous version's commit data.
@@ -159,15 +162,27 @@ type GetPreviousVersionCommitOutput struct {
 	CommitInfo *domain.CommitInfo
 }
 
-// GetPreviousVersionCommit retrieves the commit info for the version immediately before the given sort order.
+// GetPreviousVersionCommit retrieves the commit info of the given version's
+// predecessor by its sort_order at the time of the call.
 func (a *ChangelogActivities) GetPreviousVersionCommit(ctx context.Context, input GetPreviousVersionCommitInput) (*GetPreviousVersionCommitOutput, error) {
-	av, err := a.Repo.GetPreviousVersion(ctx, db.GetPreviousVersionParams{
-		ArtifactID: input.ArtifactID,
-		SortOrder:  input.SortOrder,
-	})
+	// A task scheduled by a build whose input was {ArtifactID, SortOrder}
+	// decodes to a zero VersionID, which would read as "no predecessor" and
+	// store no changelog.
+	if input.VersionID <= 0 {
+		return nil, temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("version ID %d is not valid: the task was scheduled with a different input, "+
+				"probably by an older build", input.VersionID),
+			"InvalidInput",
+			nil,
+		)
+	}
+
+	av, err := a.Repo.GetPreviousVersion(ctx, input.VersionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &GetPreviousVersionCommitOutput{Found: false}, nil
+	}
 	if err != nil {
-		// pgx.ErrNoRows means there is no previous version
-		return &GetPreviousVersionCommitOutput{Found: false}, nil //nolint:nilerr // intentional: no previous version is not an error
+		return nil, fmt.Errorf("getting previous version of %d: %w", input.VersionID, err)
 	}
 
 	var info domain.CommitInfo

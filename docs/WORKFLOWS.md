@@ -43,6 +43,7 @@ VersionSyncWorkflow ────────────────────
                 ├── GetPreviousVersionCommit (DB)                     |
                 ├── [wait for N-1 enrichment if needed]               |
                 ├── ComputeChangelog       (local: git log)           |
+                ├── ResolveSubmodules x 2  (local: pointers at N-1, N)|
                 ├── [per submodule with changed pointer]              |
                 │    └── ComputeChangelog  (local: submodule log)     |
                 └── StoreChangelog         (DB)                       |
@@ -398,6 +399,12 @@ Enriches version commit records with full git details (message, author, date, su
 **Worker-local git cache:** Git repos are stored as bare clones under `$GIT_CACHE_DIR` (default `/var/cache/soad/git`). A per-repo mutex prevents concurrent git operations on the same directory. `MaxConcurrentLocalActivityExecutionSize: 4` caps total simultaneous git operations.
 
 **Repo transitions:** When consecutive versions use different repositories (e.g., SpongeForge repo for <=1.12, Sponge repo for >=1.16), the main-repo changelog is skipped since there's no common git history. Submodule changelogs may still be computed if both versions share a common submodule.
+
+**Predecessor lookup:** The predecessor of a version is the build of the same artifact with the next-lower `sort_order` (> 0) that has a commit SHA and is not marked `error_commit_not_found`. `GetPreviousVersionCommit` takes the version ID and resolves the predecessor from the version's `sort_order` at the time of the call, in one SQL statement. The `SortOrder` carried in the batch and child workflow inputs is a snapshot from when the batch was built and is never used for this: `VersionOrderingWorkflow` renumbers `sort_order` whenever a build is indexed, so a batch that is still running would otherwise diff against the wrong build. Only "no such row" means there is no predecessor. A database error fails the activity so Temporal retries it, and a version ID that is not positive (what a task scheduled with the earlier `{ArtifactID, SortOrder}` input decodes to) is a non-retryable `InvalidInput` error, so the changelog workflow fails visibly instead of storing a build without a changelog.
+
+**Submodule changelogs:** The submodule pointers of both N-1 and N are read from git (`ResolveSubmodules` on each commit), and a submodule gets a changelog when the two pointers differ. The `submodules` list stored on a version during enrichment only holds the submodules whose pointer moved in that version, so it is not used as the starting point: a pointer that stayed put in N-1 and moved in N would be missed.
+
+**Commit not found:** When a version's commit is in none of the registered repositories, enrichment marks it `changelogStatus: "error_commit_not_found"`. The mark is not final. `FetchVersionsForEnrichment` returns the version again once the mark is at least one hour old, so a commit that is pushed later, or a repository that is registered later, is picked up by a later sync; the interval bounds the cost, since each attempt fetches every registered repository. While the mark is set, the version is skipped as a predecessor, so the next version is diffed against the nearest earlier version with a usable commit. When the version is enriched later, only its own changelog is computed; the next version keeps the changelog it has until a `ForceChangelog` run.
 
 **Dependency resolution:** If version N-1's enrichment hasn't completed when N's changelog is due, the workflow polls every 30s for up to 10 minutes. On timeout, the version is marked `changelogStatus: "pending_predecessor"` and retried on the next sync.
 

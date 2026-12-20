@@ -1015,8 +1015,8 @@ func (_c *MockQuerier_GetGroup_Call) RunAndReturn(run func(ctx context.Context, 
 }
 
 // GetPreviousVersion provides a mock function for the type MockQuerier
-func (_mock *MockQuerier) GetPreviousVersion(ctx context.Context, arg db.GetPreviousVersionParams) (db.ArtifactVersion, error) {
-	ret := _mock.Called(ctx, arg)
+func (_mock *MockQuerier) GetPreviousVersion(ctx context.Context, id int64) (db.ArtifactVersion, error) {
+	ret := _mock.Called(ctx, id)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetPreviousVersion")
@@ -1024,16 +1024,16 @@ func (_mock *MockQuerier) GetPreviousVersion(ctx context.Context, arg db.GetPrev
 
 	var r0 db.ArtifactVersion
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, db.GetPreviousVersionParams) (db.ArtifactVersion, error)); ok {
-		return returnFunc(ctx, arg)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) (db.ArtifactVersion, error)); ok {
+		return returnFunc(ctx, id)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, db.GetPreviousVersionParams) db.ArtifactVersion); ok {
-		r0 = returnFunc(ctx, arg)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) db.ArtifactVersion); ok {
+		r0 = returnFunc(ctx, id)
 	} else {
 		r0 = ret.Get(0).(db.ArtifactVersion)
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, db.GetPreviousVersionParams) error); ok {
-		r1 = returnFunc(ctx, arg)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64) error); ok {
+		r1 = returnFunc(ctx, id)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1047,20 +1047,20 @@ type MockQuerier_GetPreviousVersion_Call struct {
 
 // GetPreviousVersion is a helper method to define mock.On call
 //   - ctx context.Context
-//   - arg db.GetPreviousVersionParams
-func (_e *MockQuerier_Expecter) GetPreviousVersion(ctx interface{}, arg interface{}) *MockQuerier_GetPreviousVersion_Call {
-	return &MockQuerier_GetPreviousVersion_Call{Call: _e.mock.On("GetPreviousVersion", ctx, arg)}
+//   - id int64
+func (_e *MockQuerier_Expecter) GetPreviousVersion(ctx interface{}, id interface{}) *MockQuerier_GetPreviousVersion_Call {
+	return &MockQuerier_GetPreviousVersion_Call{Call: _e.mock.On("GetPreviousVersion", ctx, id)}
 }
 
-func (_c *MockQuerier_GetPreviousVersion_Call) Run(run func(ctx context.Context, arg db.GetPreviousVersionParams)) *MockQuerier_GetPreviousVersion_Call {
+func (_c *MockQuerier_GetPreviousVersion_Call) Run(run func(ctx context.Context, id int64)) *MockQuerier_GetPreviousVersion_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
 			arg0 = args[0].(context.Context)
 		}
-		var arg1 db.GetPreviousVersionParams
+		var arg1 int64
 		if args[1] != nil {
-			arg1 = args[1].(db.GetPreviousVersionParams)
+			arg1 = args[1].(int64)
 		}
 		run(
 			arg0,
@@ -1075,7 +1075,7 @@ func (_c *MockQuerier_GetPreviousVersion_Call) Return(artifactVersion db.Artifac
 	return _c
 }
 
-func (_c *MockQuerier_GetPreviousVersion_Call) RunAndReturn(run func(ctx context.Context, arg db.GetPreviousVersionParams) (db.ArtifactVersion, error)) *MockQuerier_GetPreviousVersion_Call {
+func (_c *MockQuerier_GetPreviousVersion_Call) RunAndReturn(run func(ctx context.Context, id int64) (db.ArtifactVersion, error)) *MockQuerier_GetPreviousVersion_Call {
 	_c.Call.Return(run)
 	return _c
 }
