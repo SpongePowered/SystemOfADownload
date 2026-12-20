@@ -58,7 +58,11 @@ type CommitAuthor struct {
 }
 
 // AuthorResolutionSchema is the current GitHub author resolution logic version.
-// Versions carrying an older schema are treated as stale and resolved again.
+// Versions carrying an older schema are treated as stale and resolved again;
+// versions carrying this schema or a newer one are current. The SQL predicate
+// (schema < N, a missing marker counting as 0) and the Go check (schema >= N)
+// agree on that, so rolling back past a bump does not rescan rows the newer
+// build stamped.
 //
 // Bumping this requires a migration that replaces
 // idx_versions_github_authors_unresolved, because the partial index predicate

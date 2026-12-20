@@ -172,7 +172,7 @@ FOR UPDATE;
 SELECT id
 FROM artifact_versions
 WHERE commit_body->>'enrichedAt' IS NOT NULL
-  AND (commit_body->'authorResolution'->>'schema') IS DISTINCT FROM '1'
+  AND COALESCE((commit_body->'authorResolution'->>'schema')::int, 0) < 1
   AND (sqlc.narg('before_id')::bigint IS NULL OR id < sqlc.narg('before_id'))
 ORDER BY id DESC
 LIMIT sqlc.arg('page_size');

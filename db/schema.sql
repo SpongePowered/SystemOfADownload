@@ -62,4 +62,4 @@ CREATE INDEX idx_versions_artifact_recommended_sort ON artifact_versions(artifac
 -- TestAuthorResolutionSchemaMatchesSQL.
 CREATE INDEX idx_versions_github_authors_unresolved ON artifact_versions(id DESC)
 WHERE commit_body->>'enrichedAt' IS NOT NULL
-  AND (commit_body->'authorResolution'->>'schema') IS DISTINCT FROM '1';
+  AND COALESCE((commit_body->'authorResolution'->>'schema')::int, 0) < 1;

@@ -241,7 +241,7 @@ The server ensures one global Temporal Schedule exists:
 
 The execution timeout bounds an entire `ContinueAsNew` chain, not a single page, so a wedged backfill is abandoned and restarted from the newest page instead of running forever behind a `SKIP` that would hide every later tick.
 
-The schedule is created running, so the backfill starts as soon as the deployment (with migrations `000006_github_author_resolution` and `000007_author_resolution_monotonic_index` applied) rolls out. `GITHUB_TOKEN` should be configured on the worker first: public repositories can be queried without a token, but unauthenticated requests are limited to 60/hour and the worker logs a startup warning when the token is missing. Schedule creation failures at server startup are logged, not fatal, and creation never updates an existing schedule — spec changes in code require deleting and recreating it.
+The schedule is created running, so the backfill starts as soon as the deployment (with migrations `000006_github_author_resolution` and `000007`–`000009` `author_resolution_monotonic_index_*` applied) rolls out. `GITHUB_TOKEN` should be configured on the worker first: public repositories can be queried without a token, but unauthenticated requests are limited to 60/hour and the worker logs a startup warning when the token is missing. Schedule creation failures at server startup are logged, not fatal, and creation never updates an existing schedule — spec changes in code require deleting and recreating it.
 
 Pause the schedule without losing progress:
 
@@ -268,9 +268,9 @@ The marker is an `authorResolution` object rather than a bare timestamp:
 { "at": "2026-07-27T01:00:00Z", "unresolved": 3, "schema": 1 }
 ```
 
-`unresolved` counts author entries with no associated GitHub account. `schema` is the version of the resolution logic that produced the result, so the keyset query selects versions whose marker is **missing or stale**. Raising `domain.AuthorResolutionSchema` therefore re-resolves the entire history on the next unpaused run. Because a partial index predicate cannot be parameterised, the schema version is a literal in both `db/query.sql` and `idx_versions_github_authors_unresolved`; bumping it requires a migration that replaces that index, or the keyset scan silently stops being indexed.
+`unresolved` counts author entries with no associated GitHub account. `schema` is the version of the resolution logic that produced the result, so the keyset query selects versions whose marker is **missing or stale**. Raising `domain.AuthorResolutionSchema` therefore re-resolves the entire history on the next unpaused run. Because a partial index predicate cannot be parameterised, the schema version is a literal in both `db/query.sql` and `idx_versions_github_authors_unresolved`; bumping it requires migrations that replace that index (see [Index Migrations](#index-migrations)), or the keyset scan silently stops being indexed.
 
-"Stale" is monotonic on both sides: the SQL predicate is `COALESCE((commit_body->'authorResolution'->>'schema')::int, 0) < N` and the Go check treats `schema >= N` as current (migration `000007_author_resolution_monotonic_index`). A row stamped by a newer build is therefore current for an older one too, so rolling back past a schema bump, or running both builds during a rollout, does not make every tick rescan rows that the older build then skips. The cast means `schema` must stay a JSON integer: a non-integer value on an enriched row makes that row's write fail.
+"Stale" is monotonic on both sides: the SQL predicate is `COALESCE((commit_body->'authorResolution'->>'schema')::int, 0) < N` and the Go check treats `schema >= N` as current (migrations `000007`–`000009`, `author_resolution_monotonic_index_*`). A row stamped by a newer build is therefore current for an older one too, so rolling back past a schema bump, or running both builds during a rollout, does not make every tick rescan rows that the older build then skips. The cast means `schema` must stay a JSON integer: a non-integer value on an enriched row makes that row's write fail.
 
 The resolution activity records the next version index in a Temporal heartbeat, so an activity retry resumes within the page rather than repeating completed versions. Every GitHub result is written to the shared cache as soon as it is known, which means a resumed attempt re-reads earlier answers from the cache instead of paying for them twice.
 
@@ -454,6 +454,23 @@ Two batching patterns are used:
 **Sliding window** (VersionBatchIndex, ExtractCommitBatch): Bounded concurrency via child workflows with signal-based completion tracking and `ContinueAsNew` pagination. Best for I/O-heavy work (API calls, downloads).
 
 **Sequential chunking** (VersionOrdering): `slices.Chunk(500)` splits data into batches, each dispatched as a separate activity call. Best for batch DB writes where the total dataset is computed in a single pass.
+
+## Index Migrations
+
+`artifact_versions` is read by every downloads page and API request, so no migration may hold a lock on it while an index builds. The `soad-migrate` job runs `migrate up` with golang-migrate, whose Postgres driver sends each file as one query: a file with several statements is one implicit transaction, and a file with one statement runs outside a transaction (`x-multi-statement` is not set on `DATABASE_URL`). So:
+
+- Build an index with `CREATE INDEX CONCURRENTLY` in a file that holds exactly that one statement, and drop one with `DROP INDEX CONCURRENTLY` the same way. Comments are fine; a second statement makes Postgres reject the file.
+- Replace an index in three files, as `000007`–`000009` do for `idx_versions_github_authors_unresolved`: build the new predicate under a temporary name, swap the names in one short transaction (renames lock only the indexes), then drop the old index. The old index survives until the last step, so the down migrations mirror the up ones and never rebuild under a lock either.
+
+A concurrent build that fails (a bad row, a deadlock, a cancelled job) leaves an `INVALID` index behind and the database dirty at that version. The job's retries then stop at `Dirty database version N` and the sync aborts with the old pods still running. The create files are deliberately not `IF NOT EXISTS`, which would accept the invalid index. To recover, fix the cause, then let the down file drop the leftover and run the build again:
+
+```bash
+migrate -path db/migrations -database "$DATABASE_URL" force N   # the version that failed
+migrate -path db/migrations -database "$DATABASE_URL" down 1    # DROP INDEX CONCURRENTLY IF EXISTS
+migrate -path db/migrations -database "$DATABASE_URL" up
+```
+
+For a failed concurrent drop (`000009`), `force` the version before it and run `up`; the drop is `IF EXISTS`. Forcing past a failed build instead is caught for the author index: the swap in `000008` refuses an invalid index.
 
 ## Running Locally
 

@@ -988,7 +988,7 @@ const listVersionsNeedingGitHubAuthorResolution = `-- name: ListVersionsNeedingG
 SELECT id
 FROM artifact_versions
 WHERE commit_body->>'enrichedAt' IS NOT NULL
-  AND (commit_body->'authorResolution'->>'schema') IS DISTINCT FROM '1'
+  AND COALESCE((commit_body->'authorResolution'->>'schema')::int, 0) < 1
   AND ($1::bigint IS NULL OR id < $1)
 ORDER BY id DESC
 LIMIT $2
