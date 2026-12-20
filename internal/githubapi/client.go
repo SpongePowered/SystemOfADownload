@@ -3,6 +3,7 @@ package githubapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,6 +25,9 @@ type Client struct {
 	baseURL    string
 	token      string
 }
+
+// ErrUnauthorized means GitHub rejected the token. Retrying cannot help.
+var ErrUnauthorized = errors.New("GitHub rejected the token")
 
 // RateLimitError reports when GitHub asks callers to wait until a reset time.
 type RateLimitError struct {
@@ -92,6 +96,9 @@ func (c *Client) ResolveUsername(ctx context.Context, repoURL, sha, email string
 
 	if resp.StatusCode == http.StatusNotFound {
 		return "", nil
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return "", fmt.Errorf("GitHub commit lookup: %w", ErrUnauthorized)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))

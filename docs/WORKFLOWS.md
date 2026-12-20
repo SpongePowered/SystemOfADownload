@@ -61,6 +61,7 @@ GitHubAuthorResolutionWorkflow (singleton schedule, every 2m)
  │    ├── query the GitHub commit API when needed
  │    └── lock and merge artifact_versions.commit_body (JSONB)
  └── ContinueAsNew with the next keyset cursor
+      (also past a page that failed every attempt, unless it was rate limited)
 ```
 
 Keeping this workflow separate means Sonatype ingestion and git enrichment remain pure database/local-git operations. A GitHub outage or rate limit delays username resolution without delaying version ingestion, and unresolved historical rows are retried by later scheduled runs.
@@ -240,7 +241,7 @@ The server ensures one global Temporal Schedule exists:
 
 The execution timeout bounds an entire `ContinueAsNew` chain, not a single page, so a wedged backfill is abandoned and restarted from the newest page instead of running forever behind a `SKIP` that would hide every later tick.
 
-The schedule is created running, so the backfill starts as soon as the deployment (with migration `000006_github_author_resolution` applied) rolls out. `GITHUB_TOKEN` should be configured on the worker first: public repositories can be queried without a token, but unauthenticated requests are limited to 60/hour and the worker logs a startup warning when the token is missing. Schedule creation failures at server startup are logged, not fatal, and creation never updates an existing schedule — spec changes in code require deleting and recreating it.
+The schedule is created running, so the backfill starts as soon as the deployment (with migrations `000006_github_author_resolution` and `000007_author_resolution_monotonic_index` applied) rolls out. `GITHUB_TOKEN` should be configured on the worker first: public repositories can be queried without a token, but unauthenticated requests are limited to 60/hour and the worker logs a startup warning when the token is missing. Schedule creation failures at server startup are logged, not fatal, and creation never updates an existing schedule — spec changes in code require deleting and recreating it.
 
 Pause the schedule without losing progress:
 
@@ -269,9 +270,17 @@ The marker is an `authorResolution` object rather than a bare timestamp:
 
 `unresolved` counts author entries with no associated GitHub account. `schema` is the version of the resolution logic that produced the result, so the keyset query selects versions whose marker is **missing or stale**. Raising `domain.AuthorResolutionSchema` therefore re-resolves the entire history on the next unpaused run. Because a partial index predicate cannot be parameterised, the schema version is a literal in both `db/query.sql` and `idx_versions_github_authors_unresolved`; bumping it requires a migration that replaces that index, or the keyset scan silently stops being indexed.
 
+"Stale" is monotonic on both sides: the SQL predicate is `COALESCE((commit_body->'authorResolution'->>'schema')::int, 0) < N` and the Go check treats `schema >= N` as current (migration `000007_author_resolution_monotonic_index`). A row stamped by a newer build is therefore current for an older one too, so rolling back past a schema bump, or running both builds during a rollout, does not make every tick rescan rows that the older build then skips. The cast means `schema` must stay a JSON integer: a non-integer value on an enriched row makes that row's write fail.
+
 The resolution activity records the next version index in a Temporal heartbeat, so an activity retry resumes within the page rather than repeating completed versions. Every GitHub result is written to the shared cache as soon as it is known, which means a resumed attempt re-reads earlier answers from the cache instead of paying for them twice.
 
-Transient failures (database or GitHub errors) fail the activity so Temporal retries it, up to five attempts with a 10 minute start-to-close budget per attempt and no schedule-to-close cap — a rate-limited attempt may wait out the reset (up to ~an hour) before retrying, with the chain's 2 hour execution timeout as the backstop. If retries are exhausted the run fails and the next scheduled tick starts a fresh chain; no marker is stamped, so nothing is lost. Versions that can never resolve (row deleted, or a `commit_body` that no longer parses) are logged and skipped, so a single bad row cannot stall the backfill. GitHub rate-limit responses use `Retry-After` (secondary/abuse limits) or `X-RateLimit-Reset` (primary limit) to set Temporal's next retry delay.
+Transient failures (database or GitHub errors) fail the activity so Temporal retries it, up to five attempts with a 10 minute start-to-close budget per attempt and no schedule-to-close cap — a rate-limited attempt may wait out the reset (up to ~an hour) before retrying, with the chain's 2 hour execution timeout as the backstop. What happens when retries are exhausted depends on the cause:
+
+- **Rate limit** (ApplicationError type `GithubRateLimit`): the run fails and the chain ends. Older pages would hit the same limit, so the next scheduled tick starts a fresh chain instead.
+- **Cancellation**: the run ends cancelled.
+- **Anything else**: the workflow logs `skipping GitHub author page after final failure` with the page's newest and oldest version IDs, then continues as new past that page. Every chain restarts from the newest unresolved version, so failing here would put all older versions behind one page that fails the same way on every tick. During a full GitHub or database outage a chain can skip many pages this way before it ends; it does no harm, and the following chains pick those versions up again.
+
+In every case no marker is stamped on the failed page, so nothing is lost and a later chain retries it. Versions that can never resolve (row deleted, or a `commit_body` that no longer parses) are logged and skipped, so a single bad row cannot stall the backfill. GitHub rate-limit responses use `Retry-After` (secondary/abuse limits) or `X-RateLimit-Reset` (primary limit) to set Temporal's next retry delay.
 
 The activity returns counts only — versions stamped, authors resolved, authors unresolved — so commit bodies never enter workflow history.
 
@@ -434,7 +443,7 @@ All activity structs are registered on the worker via `w.RegisterActivity(struct
 | Git read operations (local) | 30s | 3 | git show, git log, git ls-tree |
 | Changelog DB activities | 30s | 3 | Standard DB reads/writes |
 | GitHub author page fetch | 30s | 3 | Keyset query for versions whose marker is missing or stale |
-| GitHub author batch | 10m per attempt, no schedule-to-close | 5 | Heartbeats provide liveness; the persistent cache carries GitHub progress across attempts; rate limits (`Retry-After` or `X-RateLimit-Reset`) override the next retry delay |
+| GitHub author batch | 10m per attempt, no schedule-to-close | 5 | Heartbeats provide liveness; the persistent cache carries GitHub progress across attempts; rate limits (`Retry-After` or `X-RateLimit-Reset`) override the next retry delay; after the last attempt a rate limit ends the chain and any other failure skips the page |
 
 All use exponential backoff (initial 1-2s, coefficient 2.0, max 30s-1m).
 

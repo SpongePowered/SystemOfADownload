@@ -276,9 +276,21 @@ func (a *GitHubAuthorResolutionActivities) resolveUncachedAuthor(
 	return username, nil
 }
 
+// GithubRateLimitErrorType is the ApplicationError type of a failure caused by
+// a GitHub rate limit. The workflow ends its chain on it instead of skipping
+// the page.
+const GithubRateLimitErrorType = "GithubRateLimit"
+
+// GithubUnauthorizedErrorType is the ApplicationError type of a rejected
+// token. It is not retried, and the workflow ends its chain on it.
+const GithubUnauthorizedErrorType = "GithubUnauthorized"
+
 // resolutionFailure lets GitHub rate limits dictate their own retry delay while
 // leaving every other failure on the activity's default retry backoff.
 func resolutionFailure(err error) error {
+	if errors.Is(err, githubapi.ErrUnauthorized) {
+		return temporal.NewNonRetryableApplicationError(err.Error(), GithubUnauthorizedErrorType, nil)
+	}
 	var rateLimitErr *githubapi.RateLimitError
 	if !errors.As(err, &rateLimitErr) {
 		return err
@@ -287,7 +299,7 @@ func resolutionFailure(err error) error {
 	delay := max(time.Until(rateLimitErr.ResetAt), time.Second)
 	return temporal.NewApplicationErrorWithOptions(
 		err.Error(),
-		"GithubRateLimit",
+		GithubRateLimitErrorType,
 		temporal.ApplicationErrorOptions{NextRetryDelay: delay},
 	)
 }
