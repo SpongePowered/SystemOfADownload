@@ -111,6 +111,8 @@ worker.Options{
 
 `AutoUpgrade` means in-flight workflows automatically move to the new build after `set-current-version` promotes it — no manual pinning needed.
 
+A moved workflow replays its history on the new build, and the replay must issue the same commands the history records. A change to what a workflow schedules (an activity, a timer, a child workflow or that child's workflow ID) therefore has to sit behind `workflow.GetVersion`, or runs that are in flight during the deploy fail their workflow tasks with a non-determinism error until they time out. `VersionSyncWorkflow` has one such gate, `readable-child-ids`: a run that started its children before the IDs in [Reading the Temporal UI](#reading-the-temporal-ui) existed keeps the old ones. No scheduled sync run outlives its 30 minute execution timeout, so the old branch can be deleted (keeping the `GetVersion` call) in a release that goes out at least 30 minutes after this one. Rolling back to a build without the gate has the mirror problem: a run started on the newer build cannot replay on the older one, so pause the two sync schedules of each artifact and let open runs finish before rolling back.
+
 **Promotion flow:** After deployment, an ArgoCD PostSync Job promotes the new build:
 ```
 temporal worker deployment set-current-version \
@@ -218,7 +220,7 @@ Each artifact can have a `version_schema` stored as JSONB that defines how its v
 
 **Variant ordering:** When comparing versions from different variants (e.g., a beta-era version vs a current-format version with the same Minecraft version), the variant's position in the list acts as a tiebreaker. Variants should be listed newest-first — earlier variants sort as newer.
 
-**Schema management:** The version schema is managed via `PUT /groups/{groupID}/artifacts/{artifactID}/schema`. Updating the schema triggers a `VersionOrderingWorkflow` with `TERMINATE_EXISTING` conflict policy — any in-flight ordering with stale schema is cancelled and restarted.
+**Schema management:** The version schema is managed via `PUT /groups/{groupID}/artifacts/{artifactID}/schema`. Updating the schema triggers a `VersionOrderingWorkflow` with workflow ID `version-ordering/{groupID}:{artifactID}` and `TERMINATE_EXISTING` conflict policy — any in-flight ordering with stale schema is cancelled and restarted.
 
 ## Periodic Version Sync (Temporal Schedules)
 
@@ -237,7 +239,7 @@ When an artifact is registered, **two** Temporal Schedules are created to period
 
 **Workflow execution timeout:** 30 minutes on both schedules. Bounds a wedged parent.
 
-**Concurrency model:** each schedule auto-generates unique workflow IDs per fire (schedule ID + timestamp). Cross-schedule concurrent runs are possible but rare (jitter windows of 15s and 10m). Idempotency against concurrent runs relies on:
+**Concurrency model:** each fire is its own workflow execution: the schedule's action carries a workflow ID (`version-sync-fast/{groupID}:{artifactID}` or `version-sync-full/...`) and Temporal appends the scheduled time. See [Reading the Temporal UI](#reading-the-temporal-ui). Cross-schedule concurrent runs are possible but rare (jitter windows of 15s and 10m). Idempotency against concurrent runs relies on:
 - `UNIQUE(artifact_id, version)` in the `artifact_versions` table
 - The pre-insert "already stored" filter inside `StoreNewVersions`
 - The metadata path's probe gate (ensures we don't race REST discovery to create a ghost row)
@@ -253,6 +255,7 @@ The server ensures one global Temporal Schedule exists:
 | Setting | Value |
 |---------|-------|
 | Schedule ID | `github-author-resolution` |
+| Workflow ID | `github-author-resolution-{scheduled time}` |
 | Interval | 2 minutes (±15s jitter) |
 | Overlap policy | `SKIP` |
 | Workflow execution timeout | 2 hours |
@@ -261,7 +264,7 @@ The server ensures one global Temporal Schedule exists:
 
 The execution timeout bounds an entire `ContinueAsNew` chain, not a single page, so a wedged backfill is abandoned and restarted from the newest page instead of running forever behind a `SKIP` that would hide every later tick.
 
-The schedule is created running, so the backfill starts as soon as the deployment (with migrations `000006_github_author_resolution` and `000007`–`000009` `author_resolution_monotonic_index_*` applied) rolls out. `GITHUB_TOKEN` should be configured on the worker first: public repositories can be queried without a token, but unauthenticated requests are limited to 60/hour and the worker logs a startup warning when the token is missing. Schedule creation failures at server startup are logged, not fatal, and creation never updates an existing schedule — spec changes in code require deleting and recreating it.
+The schedule is created running, so the backfill starts as soon as the deployment (with migrations `000006_github_author_resolution` and `000007`–`000009` `author_resolution_monotonic_index_*` applied) rolls out. `GITHUB_TOKEN` should be configured on the worker first: public repositories can be queried without a token, but unauthenticated requests are limited to 60/hour and the worker logs a startup warning when the token is missing. Schedule creation failures at server startup are logged, not fatal, and creation never updates an existing schedule — spec changes in code require deleting and recreating it. The one thing the server does bring up to date on an existing schedule is the workflow ID its runs are started under (see [Existing schedules](#existing-schedules)).
 
 Pause the schedule without losing progress:
 
@@ -313,6 +316,7 @@ Commit `message` and `body` are never rewritten. The workflow only adds a `refer
 | Setting | Value |
 |---------|-------|
 | Schedule ID | `github-issue-reference-resolution` |
+| Workflow ID | `github-issue-reference-resolution-{scheduled time}` |
 | Interval | 2 minutes (±15s jitter) |
 | Overlap policy | `SKIP` |
 | Workflow execution timeout | 2 hours, for the whole `ContinueAsNew` chain |
@@ -442,7 +446,7 @@ The `POST /groups/{groupID}/artifacts/{artifactID}/sync` endpoint triggers a sch
 - `404` — no schedule found (artifact may not be registered)
 - `500` — Temporal unreachable or internal error
 
-**How it works:** The endpoint calls `ScheduleHandle.Trigger()` on the existing schedule. The schedule's `BUFFER_ONE` overlap policy means rapid repeated triggers are safe — at most one extra run is queued.
+**How it works:** The endpoint calls `ScheduleHandle.Trigger()` on the existing schedule. The schedule's `BUFFER_ONE` overlap policy means rapid repeated triggers are safe — at most one extra run is queued. A triggered run is named like a scheduled one, with the time of the trigger: `version-sync-fast/{groupID}:{artifactID}-{time}`.
 
 ### Reusable GitHub Action
 
@@ -479,9 +483,65 @@ jobs:
 
 The `PutArtifactSchema` trigger uses `ALLOW_DUPLICATE` reuse policy so workflows can be re-run after completion.
 
+## Reading the Temporal UI
+
+A workflow ID says what the run is. A top-level run is named after what started it, and every child adds one `/segment` to its parent's ID, so a whole run shares one prefix.
+
+| Started by | Workflow | Workflow ID |
+|------------|----------|-------------|
+| Schedule `version-sync-fast-{g}-{a}` | VersionSyncWorkflow | `version-sync-fast/{g}:{a}-{time}` |
+| Schedule `version-sync-full-{g}-{a}` | VersionSyncWorkflow | `version-sync-full/{g}:{a}-{time}` |
+| Schedule `github-author-resolution` | GitHubAuthorResolutionWorkflow | `github-author-resolution-{time}` |
+| Schedule `github-issue-reference-resolution` | GitHubIssueReferenceWorkflow | `github-issue-reference-resolution-{time}` |
+| `PutArtifactSchema` | VersionOrderingWorkflow | `version-ordering/{g}:{a}` |
+
+`{g}:{a}` is the artifact coordinate, the same value as the `ArtifactCoordinate` search attribute. `{time}` is added by Temporal, not by this code: the UTC time the action was due, to the second, such as `2026-12-18T19:00:00Z`. For a scheduled tick that is the time on the schedule's grid, before jitter. For `POST .../sync` or a trigger from the UI it is the time of the trigger. A `ContinueAsNew` chain keeps its workflow ID, so every page of one GitHub backfill is a run of the same ID.
+
+The children of one sync run:
+
+```
+version-sync-fast/org.spongepowered:spongevanilla-2026-12-18T19:00:00Z    VersionSyncWorkflow
+ ├── …/ca2d93450786/batch-index                                           VersionBatchIndexWorkflow
+ │    └── …/version-index-1.21.4-14.0.0-RC1234                            VersionIndexWorkflow
+ ├── …/ca2d93450786/ordering                                              VersionOrderingWorkflow
+ └── …/ca2d93450786/commit-enrichment                                     CommitEnrichmentWorkflow
+      ├── …/enrichment-batch                                              EnrichmentBatchWorkflow
+      │    └── …/enrich-1.21.4-14.0.0-RC1234                              EnrichVersionWorkflow
+      └── …/changelog-batch                                               ChangelogBatchWorkflow
+           └── …/changelog-1.21.4-14.0.0-RC1234                           ChangelogVersionWorkflow
+```
+
+Each `…` stands for the full ID of the line's parent, so the last line in full is `version-sync-fast/org.spongepowered:spongevanilla-2026-12-18T19:00:00Z/ca2d93450786/commit-enrichment/changelog-batch/changelog-1.21.4-14.0.0-RC1234`.
+
+`ca2d93450786` is the last group of the sync run's run ID. It is there because a workflow ID alone does not identify a run: Temporal starts a manual trigger with `ALLOW_DUPLICATE`, so two triggers of one schedule in the same second, or a backfill, give a second run the workflow ID of a closed one. The per-version children are abandoned when their batch closes and are retried up to three times, so they can still be open when that second run starts. Without the segment the second run would ask for a child ID that is still in use, and a batch whose child fails to start waits for it until the sync run times out. A `ForceChangelog` run, which an operator starts by hand under an ID of their choosing, has a single child `{workflow ID}/changelog-batch`; give each such run its own workflow ID.
+
+To find things in the UI or with `temporal workflow list --query`:
+
+- Everything one sync run did: `WorkflowId STARTS_WITH "version-sync-fast/org.spongepowered:spongevanilla-2026-12-18T19:00:00Z"`.
+- Every fast sync of one artifact: `WorkflowId STARTS_WITH "version-sync-fast/org.spongepowered:spongevanilla-"`. `ArtifactCoordinate = "org.spongepowered:spongevanilla"` finds both the fast and the full runs, without their children.
+- What a failed child belonged to: read its ID from the left.
+
+### Existing schedules
+
+`ScheduleClient.Create` never updates, so a schedule created by an older build would keep starting runs under the ID it was created with (a random UUID, before these names). At every start the server therefore calls `EnsureSchedule` for the two singleton schedules and, in the background, for the fast and full schedule of every registered artifact:
+
+- schedule missing: it is created from the options in code;
+- the action's workflow ID differs: only that ID is updated, logged as `updating schedule action workflow ID` with the old and new value;
+- the ID already matches: nothing is sent.
+
+Spec, overlap policy, pause state and note of an existing schedule are sent back as read, so an operator's edits survive; changing those in code still means deleting and recreating the schedule. Runs that are open when a schedule is updated keep their ID, and the next fire uses the new one. The per-artifact pass ends with one `version sync schedules reconciled` log line carrying `checked`, `changed` and `failed` counts.
+
+### Changing an ID
+
+- **Schedule IDs** are looked up by `POST .../sync` and by operators. Renaming one means deleting the schedule and creating a new one.
+- **Action workflow IDs** (the first table) are options in `internal/httpapi/handler.go`; `EnsureSchedule` applies a change at the next server start.
+- **Child workflow IDs** are recorded in workflow history. Changing one needs a `workflow.GetVersion` branch (see [Worker Deployment Versioning](#worker-deployment-versioning)) and an update to `TestVersionSyncWorkflowChildIDs`.
+
 ## Migrating Legacy Schedules
 
 Namespaces that predate the dual-schedule rollout still have a single `version-sync-{g}-{a}` schedule per artifact. Convert each artifact with the temporal CLI: create the fast + full pair first, then delete the legacy schedule (same create-before-delete ordering the code uses, so at every moment the artifact has at least one schedule firing).
+
+A server build that has `EnsureVersionSyncSchedules` creates a missing fast + full pair for every registered artifact when it starts, so on such a build only step 3 is left.
 
 Substitute the correct `<group>`, `<artifact>`, `<namespace>`, and `<host>` values and run per artifact:
 
@@ -489,6 +549,7 @@ Substitute the correct `<group>`, `<artifact>`, `<namespace>`, and `<host>` valu
 # 1. Fast: 2m metadata
 temporal schedule create \
   --schedule-id "version-sync-fast-<group>-<artifact>" \
+  --workflow-id "version-sync-fast/<group>:<artifact>" \
   --workflow-type VersionSyncWorkflow \
   --task-queue version-sync \
   --interval 2m --jitter 15s \
@@ -500,6 +561,7 @@ temporal schedule create \
 # 2. Full: 1h search
 temporal schedule create \
   --schedule-id "version-sync-full-<group>-<artifact>" \
+  --workflow-id "version-sync-full/<group>:<artifact>" \
   --workflow-type VersionSyncWorkflow \
   --task-queue version-sync \
   --interval 1h --jitter 10m \

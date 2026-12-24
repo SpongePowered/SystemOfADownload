@@ -25,7 +25,6 @@ import (
 	"github.com/spongepowered/systemofadownload/internal/httpapi"
 	"github.com/spongepowered/systemofadownload/internal/otelsetup"
 	"github.com/spongepowered/systemofadownload/internal/repository"
-	"go.temporal.io/sdk/temporal"
 )
 
 type Config struct {
@@ -106,7 +105,7 @@ func NewTemporalClient(lc fx.Lifecycle, cfg *Config) (client.Client, error) {
 // EnsureGitHubAuthorResolutionSchedule creates the singleton schedule at
 // startup. Like createDualVersionSyncSchedules, failures are logged rather
 // than fatal — the API server must not crashloop over a background schedule,
-// and the next restart (or the migration binary) can retry.
+// and the next restart can retry.
 func EnsureGitHubAuthorResolutionSchedule(
 	lc fx.Lifecycle,
 	schedules client.ScheduleClient,
@@ -132,17 +131,38 @@ func ensureSchedule(
 ) {
 	lc.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
-			_, err := schedules.Create(ctx, options)
-			switch {
-			case err == nil:
-				slog.InfoContext(ctx, "created "+name+" schedule")
-			case errors.Is(err, temporal.ErrScheduleAlreadyRunning):
-				// Create never updates: spec changes in code do not reach an
-				// existing schedule.
-				slog.InfoContext(ctx, name+" schedule already exists; leaving it untouched")
-			default:
-				slog.ErrorContext(ctx, "failed to create "+name+" schedule", "error", err)
+			// Only the action's workflow ID is brought up to date on an
+			// existing schedule: spec changes in code do not reach it.
+			change, err := httpapi.EnsureSchedule(ctx, schedules, options)
+			if err != nil {
+				slog.ErrorContext(ctx, "failed to ensure "+name+" schedule", "error", err)
+				return nil
 			}
+			slog.InfoContext(ctx, "ensured "+name+" schedule", "scheduleID", options.ID, "change", change)
+			return nil
+		},
+	})
+}
+
+// EnsureVersionSyncSchedules brings every registered artifact's sync schedules
+// up to date after startup. It runs in the background so that neither a slow
+// Temporal nor a long artifact list can hold up, or fail, server start.
+func EnsureVersionSyncSchedules(
+	lc fx.Lifecycle,
+	service *app.Service,
+	schedules client.ScheduleClient,
+) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	lc.Append(fx.Hook{
+		OnStart: func(context.Context) error {
+			go func() {
+				defer cancel()
+				httpapi.EnsureVersionSyncSchedules(ctx, service, schedules)
+			}()
+			return nil
+		},
+		OnStop: func(context.Context) error {
+			cancel()
 			return nil
 		},
 	})
@@ -281,6 +301,7 @@ func main() {
 			func(*http.Server) {},
 			EnsureGitHubAuthorResolutionSchedule,
 			EnsureGitHubIssueReferenceSchedule,
+			EnsureVersionSyncSchedules,
 		),
 	).Run()
 }

@@ -17,6 +17,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 
 	"github.com/spongepowered/systemofadownload/api"
 	"github.com/spongepowered/systemofadownload/internal/activity"
@@ -71,6 +72,9 @@ func NewGitHubAuthorResolutionScheduleOptions() client.ScheduleOptions {
 			Jitter:    15 * time.Second,
 		},
 		Action: &client.ScheduleWorkflowAction{
+			// Temporal appends the scheduled time, so runs read as
+			// github-author-resolution-2026-12-18T19:00:00Z.
+			ID:        workflow.GitHubAuthorResolutionScheduleID,
 			Workflow:  workflow.GitHubAuthorResolutionWorkflow,
 			Args:      []any{workflow.GitHubAuthorResolutionInput{}},
 			TaskQueue: workflow.VersionSyncTaskQueue,
@@ -99,6 +103,7 @@ func NewGitHubIssueReferenceScheduleOptions() client.ScheduleOptions {
 			Jitter:    15 * time.Second,
 		},
 		Action: &client.ScheduleWorkflowAction{
+			ID:        workflow.GitHubIssueReferenceScheduleID,
 			Workflow:  workflow.GitHubIssueReferenceWorkflow,
 			Args:      []any{workflow.GitHubIssueReferenceInput{}},
 			TaskQueue: workflow.VersionSyncTaskQueue,
@@ -115,9 +120,10 @@ func NewGitHubIssueReferenceScheduleOptions() client.ScheduleOptions {
 // NewFastVersionSyncScheduleOptions returns the ScheduleOptions for the 2m
 // maven-metadata.xml schedule. Exposed for the migration binary.
 //
-// The schedule auto-generates a unique workflow ID per fire (schedule ID +
-// timestamp). The per-schedule Overlap policy (BUFFER_ONE) handles self-
-// overlap; cross-schedule overlap with the hourly full schedule is rare
+// Temporal appends the scheduled time to the action's workflow ID, so each
+// run reads as version-sync-fast/<group>:<artifact>-2026-12-18T19:00:00Z. The
+// per-schedule Overlap policy (BUFFER_ONE) handles self-overlap;
+// cross-schedule overlap with the hourly full schedule is rare
 // (~seconds-scale window during jitter alignment) and the two runs simply
 // race — idempotency comes from the DB unique constraint on
 // artifact_versions(artifact_id, version) plus the pre-insert "versions
@@ -130,6 +136,7 @@ func NewFastVersionSyncScheduleOptions(groupID, artifactID string) client.Schedu
 			Jitter:    15 * time.Second,
 		},
 		Action: &client.ScheduleWorkflowAction{
+			ID:       fmt.Sprintf("version-sync-fast/%s:%s", groupID, artifactID),
 			Workflow: workflow.VersionSyncWorkflow,
 			Args: []any{workflow.VersionSyncInput{
 				GroupID:    groupID,
@@ -159,6 +166,7 @@ func NewFullVersionSyncScheduleOptions(groupID, artifactID string) client.Schedu
 			Jitter:    10 * time.Minute,
 		},
 		Action: &client.ScheduleWorkflowAction{
+			ID:       fmt.Sprintf("version-sync-full/%s:%s", groupID, artifactID),
 			Workflow: workflow.VersionSyncWorkflow,
 			Args: []any{workflow.VersionSyncInput{
 				GroupID:    groupID,
@@ -174,8 +182,8 @@ func NewFullVersionSyncScheduleOptions(groupID, artifactID string) client.Schedu
 
 // createDualVersionSyncSchedules creates both schedules for a newly registered
 // artifact. Logs (but does not fail the API call) on either schedule error —
-// the artifact is registered; an operator can re-create schedules via the
-// migration binary if one failed.
+// the artifact is registered, and EnsureVersionSyncSchedules creates a missing
+// schedule at the next server start.
 func createDualVersionSyncSchedules(ctx context.Context, schedules client.ScheduleClient, groupID, artifactID string) {
 	if _, err := schedules.Create(ctx, NewFastVersionSyncScheduleOptions(groupID, artifactID)); err != nil {
 		slog.ErrorContext(ctx, "failed to create fast version sync schedule",
@@ -185,6 +193,101 @@ func createDualVersionSyncSchedules(ctx context.Context, schedules client.Schedu
 		slog.ErrorContext(ctx, "failed to create full version sync schedule",
 			"groupID", groupID, "artifactID", artifactID, "error", err)
 	}
+}
+
+// ScheduleChange is what EnsureSchedule did to a schedule.
+type ScheduleChange string
+
+const (
+	ScheduleCreated   ScheduleChange = "created"
+	ScheduleRenamed   ScheduleChange = "workflow ID updated"
+	ScheduleUnchanged ScheduleChange = "unchanged"
+)
+
+// EnsureSchedule creates the schedule described by options. ScheduleClient.Create
+// never updates, so when the schedule already exists its action's workflow ID
+// is set to the one in options; that is how a schedule created by an older
+// build starts naming its runs the current way. Nothing else on an existing
+// schedule is reconciled: spec, policies, pause state and note stay as an
+// operator left them.
+func EnsureSchedule(
+	ctx context.Context,
+	schedules client.ScheduleClient,
+	options client.ScheduleOptions, //nolint:gocritic // matches ScheduleClient.Create, which takes it by value
+) (ScheduleChange, error) {
+	_, err := schedules.Create(ctx, options)
+	if err == nil {
+		return ScheduleCreated, nil
+	}
+	if !errors.Is(err, temporal.ErrScheduleAlreadyRunning) {
+		return "", fmt.Errorf("creating schedule %s: %w", options.ID, err)
+	}
+
+	want, ok := options.Action.(*client.ScheduleWorkflowAction)
+	if !ok {
+		return ScheduleUnchanged, nil
+	}
+	change := ScheduleUnchanged
+	err = schedules.GetHandle(ctx, options.ID).Update(ctx, client.ScheduleUpdateOptions{
+		DoUpdate: func(input client.ScheduleUpdateInput) (*client.ScheduleUpdate, error) {
+			action, ok := input.Description.Schedule.Action.(*client.ScheduleWorkflowAction)
+			if !ok || action.ID == want.ID {
+				return nil, temporal.ErrSkipScheduleUpdate
+			}
+			slog.InfoContext(ctx, "updating schedule action workflow ID",
+				"scheduleID", options.ID, "from", action.ID, "to", want.ID)
+			action.ID = want.ID
+			change = ScheduleRenamed
+			return &client.ScheduleUpdate{Schedule: &input.Description.Schedule}, nil
+		},
+	})
+	if err != nil {
+		return "", fmt.Errorf("updating schedule %s: %w", options.ID, err)
+	}
+	return change, nil
+}
+
+// EnsureVersionSyncSchedules runs EnsureSchedule for the fast and full sync
+// schedule of every registered artifact. A failure is logged and the rest
+// still run.
+func EnsureVersionSyncSchedules(ctx context.Context, service *app.Service, schedules client.ScheduleClient) {
+	groups, err := service.ListGroups(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "failed to list groups for version sync schedules", "error", err)
+		return
+	}
+	var checked, changed, failed int
+	for _, group := range groups {
+		artifactIDs, err := service.ListArtifacts(ctx, group.GroupID)
+		if err != nil {
+			slog.ErrorContext(ctx, "failed to list artifacts for version sync schedules",
+				"groupID", group.GroupID, "error", err)
+			failed++
+			continue
+		}
+		for _, artifactID := range artifactIDs {
+			options := []client.ScheduleOptions{
+				NewFastVersionSyncScheduleOptions(group.GroupID, artifactID),
+				NewFullVersionSyncScheduleOptions(group.GroupID, artifactID),
+			}
+			for i := range options {
+				checked++
+				change, err := EnsureSchedule(ctx, schedules, options[i])
+				switch {
+				case err != nil:
+					failed++
+					slog.ErrorContext(ctx, "failed to ensure version sync schedule",
+						"scheduleID", options[i].ID, "error", err)
+				case change != ScheduleUnchanged:
+					changed++
+					slog.InfoContext(ctx, "ensured version sync schedule",
+						"scheduleID", options[i].ID, "change", change)
+				}
+			}
+		}
+	}
+	slog.InfoContext(ctx, "version sync schedules reconciled",
+		"checked", checked, "changed", changed, "failed", failed)
 }
 
 // WorkflowStarter is a narrow interface for starting Temporal workflows.
@@ -329,11 +432,11 @@ func (h *Handler) RegisterArtifact(ctx context.Context, request api.RegisterArti
 	// Create two Temporal Schedules for periodic version syncing:
 	//   fast: 2m interval, maven-metadata.xml, TriggerImmediately.
 	//   full: 1h interval, REST-API pagination (correctness backstop).
-	// Each schedule auto-generates workflow IDs per fire; cross-schedule
-	// concurrent runs are possible but rare (jitter windows of 15s and 10m
-	// respectively). Idempotency against concurrent runs is provided by the
-	// UNIQUE(artifact_id, version) constraint plus the "skip already-stored"
-	// filter inside StoreNewVersions.
+	// Each fire gets its own workflow ID (the action's ID plus the scheduled
+	// time); cross-schedule concurrent runs are possible but rare (jitter
+	// windows of 15s and 10m respectively). Idempotency against concurrent
+	// runs is provided by the UNIQUE(artifact_id, version) constraint plus the
+	// "skip already-stored" filter inside StoreNewVersions.
 	if h.schedules != nil {
 		createDualVersionSyncSchedules(ctx, h.schedules, request.GroupID, request.Body.ArtifactId)
 	}
@@ -774,7 +877,7 @@ func (h *Handler) PutArtifactSchema(ctx context.Context, request api.PutArtifact
 
 	// Trigger version ordering recomputation with new schema.
 	if h.workflows != nil {
-		workflowID := fmt.Sprintf("version-ordering-%s-%s", request.GroupID, request.ArtifactID)
+		workflowID := fmt.Sprintf("version-ordering/%s:%s", request.GroupID, request.ArtifactID)
 		_, err := h.workflows.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
 			ID:                       workflowID,
 			TaskQueue:                workflow.VersionSyncTaskQueue,
