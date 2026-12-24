@@ -45,6 +45,18 @@ var containerURL = sync.OnceValues(func() (string, error) {
 // database is dropped when the test ends, so tests can run in parallel.
 func NewPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
+	pool := NewEmptyPool(t)
+	if _, err := pool.Exec(t.Context(), DBSchema(t)); err != nil {
+		t.Fatalf("failed to apply schema: %v", err)
+	}
+	return pool
+}
+
+// NewEmptyPool returns a pool on a fresh database with nothing in it, for
+// tests that build the schema themselves. The database is dropped when the
+// test ends.
+func NewEmptyPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
 	ctx := t.Context()
 
 	serverURL := os.Getenv(DatabaseURLEnv)
@@ -88,9 +100,5 @@ func NewPool(t *testing.T) *pgxpool.Pool {
 			t.Logf("failed to drop database %s: %v", name, err)
 		}
 	})
-
-	if _, err := pool.Exec(ctx, DBSchema(t)); err != nil {
-		t.Fatalf("failed to apply schema: %v", err)
-	}
 	return pool
 }

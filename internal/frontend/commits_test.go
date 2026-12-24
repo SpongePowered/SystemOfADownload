@@ -127,6 +127,29 @@ func TestDownloadsChangelogExpandControls(t *testing.T) {
 			wantBodies: []string{"Why the API changed"},
 		},
 		{
+			name: "urls in main and submodule bodies are rendered as links",
+			info: domain.CommitInfo{
+				Sha: "head", Repository: "https://github.com/SpongePowered/Sponge", EnrichedAt: "2026-12-18T00:00:00Z",
+				Message: "Bump SpongeAPI",
+				Changelog: &domain.Changelog{
+					Commits: []domain.CommitSummary{
+						{Sha: "head", Message: "Bump SpongeAPI", Body: "See https://example.com/main?a=1&b=2 <b>"},
+					},
+					SubmoduleChangelogs: map[string]*domain.Changelog{
+						"https://github.com/SpongePowered/SpongeAPI": {Commits: []domain.CommitSummary{
+							{Sha: "api1", Message: "API change", Body: "See https://example.com/api."},
+						}},
+					},
+				},
+			},
+			wantBodies: []string{
+				`See <a href="https://example.com/main?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">` +
+					`https://example.com/main?a=1&amp;b=2</a> &lt;b&gt;`,
+				`See <a href="https://example.com/api" target="_blank" rel="noopener noreferrer">` +
+					`https://example.com/api</a>.`,
+			},
+		},
+		{
 			name: "the show-more link counts the commits beyond the first five",
 			info: withChangelog(
 				domain.CommitSummary{Sha: "head", Message: "Fix thing"},

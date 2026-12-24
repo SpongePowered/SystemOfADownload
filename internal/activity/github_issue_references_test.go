@@ -183,6 +183,7 @@ func TestResolveIssueReferencesBatch(t *testing.T) {
 	t.Parallel()
 
 	rateLimited := &githubapi.RateLimitError{ResetAt: time.Now().Add(time.Hour), Message: "rate limited"}
+	unauthorized := fmt.Errorf("GitHub lookup returned 401: %w", githubapi.ErrUnauthorized)
 
 	tests := []struct {
 		name    string
@@ -190,11 +191,14 @@ func TestResolveIssueReferencesBatch(t *testing.T) {
 		github  fakeIssueClient
 		ids     []int64
 
-		wantOutput     activity.ResolveIssueReferencesBatchOutput
-		wantErr        bool
-		wantRateLimit  bool
-		wantIssueCalls []string
-		wantRepoCalls  []string
+		wantOutput    activity.ResolveIssueReferencesBatchOutput
+		wantErr       bool
+		wantRateLimit bool
+		// wantUnauthorized is whether the error must be a non-retryable
+		// GithubUnauthorized application error.
+		wantUnauthorized bool
+		wantIssueCalls   []string
+		wantRepoCalls    []string
 		// check inspects what was written back.
 		check func(t *testing.T, h *issueHarness)
 	}{
@@ -414,6 +418,25 @@ func TestResolveIssueReferencesBatch(t *testing.T) {
 			wantRepoCalls:  []string{"SpongePowered/Sponge"},
 		},
 		{
+			name:             "rejected token on a lookup is a non-retryable GithubUnauthorized application error",
+			harness:          issueHarness{bodies: map[int64][]byte{10: mustBody(t, headOnly("Fixes #1", in2022))}},
+			github:           fakeIssueClient{issueErr: unauthorized},
+			ids:              []int64{10},
+			wantErr:          true,
+			wantUnauthorized: true,
+			wantIssueCalls:   []string{"SpongePowered/Sponge#1"},
+			wantRepoCalls:    []string{"SpongePowered/Sponge"},
+		},
+		{
+			name:             "rejected token on the guard is a non-retryable GithubUnauthorized application error",
+			harness:          issueHarness{bodies: map[int64][]byte{10: mustBody(t, headOnly("Fixes #1", in2022))}},
+			github:           fakeIssueClient{publicErr: unauthorized},
+			ids:              []int64{10},
+			wantErr:          true,
+			wantUnauthorized: true,
+			wantRepoCalls:    []string{"SpongePowered/Sponge"},
+		},
+		{
 			name:    "low remaining budget stops after caching the answer it paid for",
 			harness: issueHarness{bodies: map[int64][]byte{10: mustBody(t, headOnly("Fixes #1 #2", in2022))}},
 			github: fakeIssueClient{
@@ -537,6 +560,12 @@ func TestResolveIssueReferencesBatch(t *testing.T) {
 			isRateLimit := errors.As(err, &appErr) && appErr.Type() == activity.GithubRateLimitErrorType
 			if isRateLimit != tt.wantRateLimit {
 				t.Errorf("error %v is a GithubRateLimit = %v, want %v", err, isRateLimit, tt.wantRateLimit)
+			}
+			isUnauthorized := appErr != nil && appErr.Type() == activity.GithubUnauthorizedErrorType &&
+				appErr.NonRetryable()
+			if isUnauthorized != tt.wantUnauthorized {
+				t.Errorf("error %v is a non-retryable GithubUnauthorized = %v, want %v",
+					err, isUnauthorized, tt.wantUnauthorized)
 			}
 			if err == nil {
 				var output activity.ResolveIssueReferencesBatchOutput

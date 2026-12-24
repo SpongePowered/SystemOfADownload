@@ -28,6 +28,8 @@ func TestClientGetIssue(t *testing.T) {
 		wantIssue     *githubapi.Issue
 		wantErr       bool
 		wantRateLimit bool
+		// wantUnauthorized is whether the error must wrap ErrUnauthorized.
+		wantUnauthorized bool
 	}{
 		{
 			name:   "issue",
@@ -95,7 +97,13 @@ func TestClientGetIssue(t *testing.T) {
 			wantErr:       true,
 			wantRateLimit: true,
 		},
-		{name: "bad credentials", status: http.StatusUnauthorized, body: secretBody, wantErr: true},
+		{
+			name:             "bad credentials",
+			status:           http.StatusUnauthorized,
+			body:             secretBody,
+			wantErr:          true,
+			wantUnauthorized: true,
+		},
 		{name: "server error", status: http.StatusBadGateway, body: secretBody, wantErr: true},
 	}
 
@@ -134,6 +142,9 @@ func TestClientGetIssue(t *testing.T) {
 			var rateLimitErr *githubapi.RateLimitError
 			if isRateLimit := errors.As(err, &rateLimitErr); isRateLimit != tt.wantRateLimit {
 				t.Errorf("error %v is a rate limit = %v, want %v", err, isRateLimit, tt.wantRateLimit)
+			}
+			if got := errors.Is(err, githubapi.ErrUnauthorized); got != tt.wantUnauthorized {
+				t.Errorf("error %v is ErrUnauthorized = %v, want %v", err, got, tt.wantUnauthorized)
 			}
 			if err != nil {
 				// Errors reach Temporal workflow history.
@@ -195,6 +206,8 @@ func TestClientRepositoryIsPublic(t *testing.T) {
 		body    string
 		want    bool
 		wantErr bool
+		// wantUnauthorized is whether the error must wrap ErrUnauthorized.
+		wantUnauthorized bool
 	}{
 		{name: "public", status: http.StatusOK, body: `{"private":false,"full_name":"SpongePowered/Sponge"}`, want: true},
 		{name: "public, name differs only by case", status: http.StatusOK, body: `{"private":false,"full_name":"spongepowered/SPONGE"}`, want: true},
@@ -208,7 +221,7 @@ func TestClientRepositoryIsPublic(t *testing.T) {
 		{name: "forbidden with budget left", status: http.StatusForbidden, headers: map[string]string{"X-RateLimit-Remaining": "10", "X-RateLimit-Reset": "2000000000"}},
 		// Unknown answers must be errors, never "not public".
 		{name: "undecodable body", status: http.StatusOK, body: `<html>`, wantErr: true},
-		{name: "bad credentials", status: http.StatusUnauthorized, wantErr: true},
+		{name: "bad credentials", status: http.StatusUnauthorized, wantErr: true, wantUnauthorized: true},
 		{name: "server error", status: http.StatusInternalServerError, wantErr: true},
 		{name: "rate limited", status: http.StatusForbidden, headers: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2000000000"}, wantErr: true},
 		{
@@ -243,6 +256,9 @@ func TestClientRepositoryIsPublic(t *testing.T) {
 				RepositoryIsPublic(t.Context(), "SpongePowered", "Sponge")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("RepositoryIsPublic() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got := errors.Is(err, githubapi.ErrUnauthorized); got != tt.wantUnauthorized {
+				t.Errorf("error %v is ErrUnauthorized = %v, want %v", err, got, tt.wantUnauthorized)
 			}
 			if got != tt.want {
 				t.Errorf("RepositoryIsPublic() = %v, want %v", got, tt.want)

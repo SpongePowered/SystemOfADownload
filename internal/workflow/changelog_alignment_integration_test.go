@@ -1,7 +1,9 @@
 package workflow_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/url"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,7 +21,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	sdkactivity "go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/worker"
 
 	"github.com/spongepowered/systemofadownload/internal/activity"
 	"github.com/spongepowered/systemofadownload/internal/db"
@@ -32,7 +37,10 @@ import (
 // These tests run the real changelog path end to end: Postgres, fixture git
 // repositories, the git cache, the activities and the workflows. Nothing in
 // that path is mocked. Each case states the git history, the builds and the
-// exact commit subjects every build's changelog must list.
+// exact commit messages (subject and body) every build's changelog must list.
+//
+// Activity deadlines count real time. On a busy machine run the suite with
+// -parallel 2; a case that misses a deadline fails as "machine too slow".
 
 // fixtureHost is the URL prefix fixture repositories are registered under. The
 // git cache derives its on-disk layout from the URL's host and path, which a
@@ -144,10 +152,12 @@ func (fx *fixture) git(repo string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func (fx *fixture) commit(repo string, subjects ...string) {
+// commit makes one empty commit per message. A message is a subject, or a
+// subject, a blank line and a body.
+func (fx *fixture) commit(repo string, messages ...string) {
 	fx.t.Helper()
-	for _, subject := range subjects {
-		fx.git(repo, "commit", "--quiet", "--allow-empty", "-m", subject)
+	for _, message := range messages {
+		fx.git(repo, "commit", "--quiet", "--allow-empty", "-m", message)
 	}
 }
 
@@ -215,9 +225,10 @@ var (
 type changelog struct {
 	// Against is the version of the build whose commit the changelog starts after.
 	Against string
-	// Commits are the commit subjects, newest first.
+	// Commits are the commit messages, newest first: the subject, then a blank
+	// line and the body when the commit has one.
 	Commits []string
-	// Submodules maps a submodule's name to its commit subjects, newest first.
+	// Submodules maps a submodule's name to its commit messages, newest first.
 	Submodules map[string][]string
 	Status     string
 }
@@ -337,14 +348,66 @@ func (h *harness) order(versions ...string) {
 	}
 }
 
+// deadlineWatch records the activities that were still running when their
+// deadline passed. The workflows read a failed git lookup as "commit not
+// found", so on an overloaded machine a missed deadline would otherwise show
+// up as a wrong changelog.
+type deadlineWatch struct {
+	interceptor.WorkerInterceptorBase
+	mu      sync.Mutex
+	expired []string
+}
+
+func (w *deadlineWatch) InterceptActivity(
+	_ context.Context,
+	next interceptor.ActivityInboundInterceptor,
+) interceptor.ActivityInboundInterceptor {
+	watched := &deadlineWatchedActivity{watch: w}
+	watched.Next = next
+	return watched
+}
+
+type deadlineWatchedActivity struct {
+	interceptor.ActivityInboundInterceptorBase
+	watch *deadlineWatch
+}
+
+func (a *deadlineWatchedActivity) ExecuteActivity(
+	ctx context.Context,
+	in *interceptor.ExecuteActivityInput,
+) (any, error) {
+	// Only a first attempt has its whole deadline. The test environment counts
+	// a retry's budget on the workflow clock, which stands still while
+	// activities run and which some cases move back, so a retry can start with
+	// its deadline already behind it.
+	if sdkactivity.GetInfo(ctx).Attempt > 1 {
+		return a.Next.ExecuteActivity(ctx, in)
+	}
+	stop := context.AfterFunc(ctx, func() {
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return
+		}
+		a.watch.mu.Lock()
+		defer a.watch.mu.Unlock()
+		a.watch.expired = append(a.watch.expired, sdkactivity.GetInfo(ctx).ActivityType.Name)
+	})
+	defer stop()
+	return a.Next.ExecuteActivity(ctx, in)
+}
+
+// idleLimit is how long the test environment lets a workflow make no progress
+// in real time. It is above the longest activity deadline (2 minutes), so a
+// slow activity is reported by deadlineWatch before the environment gives up.
+const idleLimit = 3 * time.Minute
+
 // execute runs an entry point to completion in a Temporal test environment
 // with the workflows and activities registered the way cmd/worker does.
 func (h *harness) execute(entry entryPoint, configure func(env *testsuite.TestWorkflowEnvironment)) {
 	h.t.Helper()
 	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
-	// The environment fails a workflow that makes no progress for this long in
-	// real time; the default of 3s is too tight for git under a parallel run.
-	env.SetTestTimeout(2 * time.Minute)
+	env.SetTestTimeout(idleLimit)
+	watch := &deadlineWatch{}
+	env.SetWorkerOptions(worker.Options{Interceptors: []interceptor.WorkerInterceptor{watch}})
 	env.RegisterWorkflow(workflow.VersionSyncWorkflow)
 	env.RegisterWorkflow(workflow.CommitEnrichmentWorkflow)
 	env.RegisterWorkflow(workflow.EnrichmentBatchWorkflow)
@@ -357,7 +420,28 @@ func (h *harness) execute(entry entryPoint, configure func(env *testsuite.TestWo
 		configure(env)
 	}
 
+	// The environment panics when the idle limit passes. Unrecovered, that
+	// takes the whole test binary, and every other case, down with it.
+	defer func() {
+		h.t.Helper()
+		stuck := recover()
+		if stuck == nil {
+			return
+		}
+		if message, ok := stuck.(string); !ok || !strings.HasPrefix(message, "test timeout") {
+			panic(stuck)
+		}
+		h.t.Fatalf("%s: no workflow progress for %v of real time; the machine is overloaded (rerun with "+
+			"-parallel 2) or the workflow is stuck: %v", entry.name, idleLimit, stuck)
+	}()
 	env.ExecuteWorkflow(entry.fn, entry.input)
+	watch.mu.Lock()
+	expired := slices.Clone(watch.expired)
+	watch.mu.Unlock()
+	if len(expired) > 0 {
+		h.t.Fatalf("%s: machine too slow: %v ran past the activity deadline, so the stored changelogs say "+
+			"nothing about alignment; rerun with -parallel 2", entry.name, expired)
+	}
 	if !env.IsWorkflowCompleted() {
 		h.t.Fatalf("%s: workflow did not complete", entry.name)
 	}
@@ -376,10 +460,13 @@ func (h *harness) dropChangelogs() {
 	}
 }
 
-func subjects(commits []domain.CommitSummary) []string {
+func messages(commits []domain.CommitSummary) []string {
 	out := make([]string, len(commits))
 	for i, c := range commits {
 		out[i] = c.Message
+		if c.Body != "" {
+			out[i] += "\n\n" + c.Body
+		}
 	}
 	return out
 }
@@ -414,12 +501,12 @@ func (h *harness) assertChangelogs(step string, want map[string]changelog) {
 			if entry.Against == "" {
 				entry.Against = "commit " + info.Changelog.PreviousVersion
 			}
-			entry.Commits = subjects(info.Changelog.Commits)
+			entry.Commits = messages(info.Changelog.Commits)
 			for repoURL, sub := range info.Changelog.SubmoduleChangelogs {
 				if entry.Submodules == nil {
 					entry.Submodules = make(map[string][]string)
 				}
-				entry.Submodules[path.Base(repoURL)] = subjects(sub.Commits)
+				entry.Submodules[path.Base(repoURL)] = messages(sub.Commits)
 			}
 		}
 		got[version] = entry
@@ -430,6 +517,15 @@ func (h *harness) assertChangelogs(step string, want map[string]changelog) {
 }
 
 const mergeSubject = "chore(git): merge upstream changes"
+
+// Commit bodies. A changelog keeps the first 2048 bytes of a body and never
+// half a character: the two-byte \u00e9 in longBody starts at byte 2047.
+const paragraphs = "First paragraph,\non two lines.\n\nSecond paragraph: caf\u00e9 <b> #12."
+
+var (
+	longBody    = strings.Repeat("x", 2047) + "\u00e9" + strings.Repeat("y", 100)
+	longBodyCut = strings.Repeat("x", 2047) + "..."
+)
 
 func TestChangelogAlignment(t *testing.T) {
 	if testing.Short() {
@@ -454,19 +550,22 @@ func TestChangelogAlignment(t *testing.T) {
 			history: func(fx *fixture) {
 				fx.commit(fx.main, "chore: initial", "feat: one")
 				fx.build("1.0.0-RC1")
-				fx.commit(fx.main, "fix: two a", "fix: two b")
+				fx.commit(fx.main, "fix: two a", "fix: two b\n\n"+paragraphs)
 				fx.build("1.0.0-RC2")
-				fx.commit(fx.main, "feat: three")
+				fx.commit(fx.main, "feat: three\n\nOne line.")
 				fx.build("1.0.0-RC4")
-				fx.commit(fx.main, "fix: five a", "fix: five b", "fix: five c")
+				fx.commit(fx.main, "fix: five a", "fix: five b\n\n"+longBody, "fix: five c")
 				fx.build("1.0.0-RC5")
 			},
 			// RC3 was indexed without a commit (its jar carried none).
 			order: []string{"1.0.0-RC1", "1.0.0-RC2", "1.0.0-RC3", "1.0.0-RC4", "1.0.0-RC5"},
 			want: map[string]changelog{
-				"1.0.0-RC2": {Against: "1.0.0-RC1", Commits: []string{"fix: two b", "fix: two a"}},
-				"1.0.0-RC4": {Against: "1.0.0-RC2", Commits: []string{"feat: three"}},
-				"1.0.0-RC5": {Against: "1.0.0-RC4", Commits: []string{"fix: five c", "fix: five b", "fix: five a"}},
+				"1.0.0-RC2": {Against: "1.0.0-RC1", Commits: []string{"fix: two b\n\n" + paragraphs, "fix: two a"}},
+				"1.0.0-RC4": {Against: "1.0.0-RC2", Commits: []string{"feat: three\n\nOne line."}},
+				"1.0.0-RC5": {
+					Against: "1.0.0-RC4",
+					Commits: []string{"fix: five c", "fix: five b\n\n" + longBodyCut, "fix: five a"},
+				},
 			},
 		},
 		{
@@ -559,13 +658,13 @@ func TestChangelogAlignment(t *testing.T) {
 				fx.build("1.0.0-RC2")
 
 				// The pointer did not move in RC2 and moves in RC3.
-				fx.commit(fx.sub, "sub: two", "sub: three")
+				fx.commit(fx.sub, "sub: two\n\n"+paragraphs, "sub: three")
 				fx.pinSub("chore: bump submodule to three")
 				fx.build("1.0.0-RC3")
 
-				fx.commit(fx.sub, "sub: four")
+				fx.commit(fx.sub, "sub: four\n\n"+longBody)
 				fx.pinSub("chore: bump submodule to four")
-				fx.commit(fx.main, "feat: four")
+				fx.commit(fx.main, "feat: four\n\n"+paragraphs)
 				fx.build("1.0.0-RC4")
 
 				fx.commit(fx.main, "feat: five")
@@ -577,12 +676,12 @@ func TestChangelogAlignment(t *testing.T) {
 				"1.0.0-RC3": {
 					Against:    "1.0.0-RC2",
 					Commits:    []string{"chore: bump submodule to three"},
-					Submodules: map[string][]string{"sub": {"sub: three", "sub: two"}},
+					Submodules: map[string][]string{"sub": {"sub: three", "sub: two\n\n" + paragraphs}},
 				},
 				"1.0.0-RC4": {
 					Against:    "1.0.0-RC3",
-					Commits:    []string{"feat: four", "chore: bump submodule to four"},
-					Submodules: map[string][]string{"sub": {"sub: four"}},
+					Commits:    []string{"feat: four\n\n" + paragraphs, "chore: bump submodule to four"},
+					Submodules: map[string][]string{"sub": {"sub: four\n\n" + longBodyCut}},
 				},
 				"1.0.0-RC5": {Against: "1.0.0-RC4", Commits: []string{"feat: five"}},
 			},
@@ -780,6 +879,19 @@ func TestChangelogAlignment_CommitNotFound(t *testing.T) {
 			markAge:          2 * time.Hour,
 			wantAfterPublish: found,
 			wantAfterForce:   realigned,
+		},
+		{
+			name:             "retried once the mark is just over an hour old",
+			markAge:          65 * time.Minute,
+			wantAfterPublish: found,
+			wantAfterForce:   realigned,
+		},
+		{
+			// Ten minutes short, so a slow run cannot carry the mark past the hour.
+			name:             "not retried while the mark is just under an hour old",
+			markAge:          50 * time.Minute,
+			wantAfterPublish: notFound,
+			wantAfterForce:   notFound,
 		},
 		{
 			name:             "not retried while the mark is fresh",

@@ -103,39 +103,70 @@ func TestClientResolveUsername(t *testing.T) {
 func TestClientResolveUsernameFallbacks(t *testing.T) {
 	t.Parallel()
 
+	budgetLeft := map[string]string{"X-RateLimit-Remaining": "4990", "X-RateLimit-Reset": "2000000000"}
 	tests := []struct {
 		name       string
 		statusCode int
+		headers    map[string]string
 		body       string
 		want       string
 		wantErr    bool
 		// wantRateLimit is whether the error must be a *RateLimitError.
-		wantRateLimit bool
+		wantRateLimit    bool
+		wantUnauthorized bool
 	}{
 		{name: "unassociated commit", statusCode: http.StatusOK, body: `{"author":null}`},
 		{name: "commit not found", statusCode: http.StatusNotFound},
-		{name: "rate limited", statusCode: http.StatusForbidden, body: `{"message":"rate limit exceeded"}`, wantErr: true, wantRateLimit: true},
-		{name: "secondary rate limited", statusCode: http.StatusTooManyRequests, body: `{"message":"abuse detection"}`, wantErr: true, wantRateLimit: true},
-		// GitHub sends X-RateLimit-Reset on every response, so a 403 with
-		// budget left is a permission answer, not a rate limit.
-		{name: "forbidden with budget left", statusCode: http.StatusForbidden, body: `{"message":"Resource not accessible"}`, wantErr: true},
+		{
+			name:          "rate limited",
+			statusCode:    http.StatusForbidden,
+			headers:       map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2000000000"},
+			body:          `{"message":"rate limit exceeded"}`,
+			wantErr:       true,
+			wantRateLimit: true,
+		},
+		{
+			// Secondary limits send Retry-After and no X-RateLimit-Reset.
+			name:          "secondary rate limited",
+			statusCode:    http.StatusTooManyRequests,
+			headers:       map[string]string{"Retry-After": "60"},
+			body:          `{"message":"abuse detection"}`,
+			wantErr:       true,
+			wantRateLimit: true,
+		},
+		{
+			name:          "secondary rate limit named only in the body",
+			statusCode:    http.StatusForbidden,
+			headers:       budgetLeft,
+			body:          `{"message":"You have exceeded a secondary rate limit."}`,
+			wantErr:       true,
+			wantRateLimit: true,
+		},
+		{
+			// GitHub sends X-RateLimit-Reset on every response, so a 403 with
+			// budget left is a permission answer, not a rate limit.
+			name:       "forbidden with budget left",
+			statusCode: http.StatusForbidden,
+			headers:    budgetLeft,
+			body:       `{"message":"Resource not accessible"}`,
+			wantErr:    true,
+		},
+		{
+			name:             "bad credentials",
+			statusCode:       http.StatusUnauthorized,
+			headers:          budgetLeft,
+			body:             `{"message":"Bad credentials"}`,
+			wantErr:          true,
+			wantUnauthorized: true,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				if tt.name == "rate limited" {
-					w.Header().Set("X-RateLimit-Remaining", "0")
-					w.Header().Set("X-RateLimit-Reset", "2000000000")
-				}
-				if tt.name == "forbidden with budget left" {
-					w.Header().Set("X-RateLimit-Remaining", "4990")
-					w.Header().Set("X-RateLimit-Reset", "2000000000")
-				}
-				// Secondary limits send Retry-After and no X-RateLimit-Reset.
-				if tt.name == "secondary rate limited" {
-					w.Header().Set("Retry-After", "60")
+				for key, value := range tt.headers {
+					w.Header().Set(key, value)
 				}
 				w.WriteHeader(tt.statusCode)
 				_, _ = fmt.Fprint(w, tt.body)
@@ -158,6 +189,9 @@ func TestClientResolveUsernameFallbacks(t *testing.T) {
 			var rateLimitErr *githubapi.RateLimitError
 			if got := errors.As(err, &rateLimitErr); got != tt.wantRateLimit {
 				t.Fatalf("error %v (%T) is a rate limit = %v, want %v", err, err, got, tt.wantRateLimit)
+			}
+			if got := errors.Is(err, githubapi.ErrUnauthorized); got != tt.wantUnauthorized {
+				t.Errorf("error %v is ErrUnauthorized = %v, want %v", err, got, tt.wantUnauthorized)
 			}
 		})
 	}
