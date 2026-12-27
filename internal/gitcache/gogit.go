@@ -330,8 +330,8 @@ func splitMessage(msg string) (subject, body string) {
 	return msg, ""
 }
 
-// maxChangelogBodyBytes keeps a changelog of MaxChangelogCommits under
-// Temporal's 2 MB payload limit.
+// maxChangelogBodyBytes caps one commit body. The total across a changelog
+// is bounded by the activity that returns it.
 const maxChangelogBodyBytes = 2048
 
 func capChangelogBody(body string) string {

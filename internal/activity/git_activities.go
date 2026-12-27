@@ -2,6 +2,8 @@ package activity
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 
 	"github.com/spongepowered/systemofadownload/internal/gitcache"
 )
@@ -71,9 +73,9 @@ func (a *GitActivities) GetCommitDetails(ctx context.Context, input GetCommitDet
 	}
 	return &GetCommitDetailsOutput{
 		Sha:         details.Sha,
-		Message:     details.Message,
-		Body:        details.Body,
-		AuthorName:  details.AuthorName,
+		Message:     strings.ReplaceAll(details.Message, "\x00", ""),
+		Body:        strings.ReplaceAll(details.Body, "\x00", ""),
+		AuthorName:  strings.ReplaceAll(details.AuthorName, "\x00", ""),
 		AuthorEmail: details.AuthorEmail,
 		CommitDate:  details.CommitDate,
 	}, nil
@@ -137,6 +139,13 @@ type ChangelogCommit struct {
 	CommitDate  string
 }
 
+// changelogBodyBudget bounds the JSON size of all commit bodies in one
+// changelog. The 2 KB cap per body does not: JSON writes <, > and & as six
+// bytes each, and the main and submodule changelogs reach StoreChangelog in
+// one payload that has to stay under Temporal's 2 MB limit. Commits past the
+// budget keep their subject and lose their body.
+const changelogBodyBudget = 256 << 10
+
 // ComputeChangelog returns the list of commits between fromSHA and toSHA,
 // capped at 500 commits. Sets Truncated=true if there are more.
 func (a *GitActivities) ComputeChangelog(ctx context.Context, input ComputeChangelogInput) (*ComputeChangelogOutput, error) {
@@ -145,12 +154,23 @@ func (a *GitActivities) ComputeChangelog(ctx context.Context, input ComputeChang
 		return nil, err
 	}
 	out := make([]ChangelogCommit, len(commits))
+	spent := 0
 	for i, c := range commits {
+		// Postgres rejects a NUL in JSONB text, which would fail the whole changelog.
+		body := strings.ReplaceAll(c.Body, "\x00", "")
+		if body != "" {
+			encoded, err := json.Marshal(body)
+			if err != nil || spent+len(encoded) > changelogBodyBudget {
+				body = ""
+			} else {
+				spent += len(encoded)
+			}
+		}
 		out[i] = ChangelogCommit{
 			Sha:         c.Sha,
-			Message:     c.Message,
-			Body:        c.Body,
-			AuthorName:  c.AuthorName,
+			Message:     strings.ReplaceAll(c.Message, "\x00", ""),
+			Body:        body,
+			AuthorName:  strings.ReplaceAll(c.AuthorName, "\x00", ""),
 			AuthorEmail: c.AuthorEmail,
 			CommitDate:  c.CommitDate,
 		}
