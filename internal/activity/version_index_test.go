@@ -193,6 +193,75 @@ func TestStoreVersionAssets(t *testing.T) {
 			want: &activity.StoreVersionAssetsOutput{StoredCount: 1},
 		},
 		{
+			name: "jar republished under a new URL clears the stored commit",
+			input: activity.StoreVersionAssetsInput{
+				GroupID: groupID, ArtifactID: artifactID, Version: version,
+				Assets: []domain.AssetInfo{{DownloadURL: "https://repo.example/a-2.jar", Sha256: "new", Extension: "jar"}},
+			},
+			mockSetup: func(repo *repomocks.MockRepository, tx *repomocks.MockTx) {
+				repo.EXPECT().GetArtifactVersion(mock.Anything, mock.Anything).Return(avRow, nil)
+				old := "old"
+				tx.EXPECT().ListArtifactVersionAssets(mock.Anything, int64(10)).Return([]db.ArtifactVersionedAsset{
+					{DownloadUrl: "https://repo.example/a-1.jar", Sha256: &old},
+				}, nil)
+				tx.EXPECT().UpdateArtifactVersionCommitBody(mock.Anything, db.UpdateArtifactVersionCommitBodyParams{ID: 10}).Return(nil)
+				tx.EXPECT().DeleteArtifactVersionAssets(mock.Anything, int64(10)).Return(nil)
+				tx.EXPECT().CreateArtifactVersionAsset(mock.Anything, mock.Anything).Return(db.ArtifactVersionedAsset{}, nil)
+				repo.EXPECT().WithTx(mock.Anything, mock.Anything).RunAndReturn(
+					func(ctx context.Context, fn func(repository.Tx) error) error {
+						return fn(tx)
+					},
+				)
+			},
+			want: &activity.StoreVersionAssetsOutput{StoredCount: 1},
+		},
+		{
+			name: "same jar under a new URL keeps the stored commit",
+			input: activity.StoreVersionAssetsInput{
+				GroupID: groupID, ArtifactID: artifactID, Version: version,
+				Assets: []domain.AssetInfo{{DownloadURL: "https://repo.example/a-2.jar", Sha1: "old", Extension: "jar"}},
+			},
+			mockSetup: func(repo *repomocks.MockRepository, tx *repomocks.MockTx) {
+				repo.EXPECT().GetArtifactVersion(mock.Anything, mock.Anything).Return(avRow, nil)
+				old := "old"
+				tx.EXPECT().ListArtifactVersionAssets(mock.Anything, int64(10)).Return([]db.ArtifactVersionedAsset{
+					{DownloadUrl: "https://repo.example/a-1.jar", Sha1: &old},
+				}, nil)
+				// No clear expected: the mock fails the test on one.
+				tx.EXPECT().DeleteArtifactVersionAssets(mock.Anything, int64(10)).Return(nil)
+				tx.EXPECT().CreateArtifactVersionAsset(mock.Anything, mock.Anything).Return(db.ArtifactVersionedAsset{}, nil)
+				repo.EXPECT().WithTx(mock.Anything, mock.Anything).RunAndReturn(
+					func(ctx context.Context, fn func(repository.Tx) error) error {
+						return fn(tx)
+					},
+				)
+			},
+			want: &activity.StoreVersionAssetsOutput{StoredCount: 1},
+		},
+		{
+			name: "new URL with no hash to compare clears the stored commit",
+			input: activity.StoreVersionAssetsInput{
+				GroupID: groupID, ArtifactID: artifactID, Version: version,
+				Assets: []domain.AssetInfo{{DownloadURL: "https://repo.example/a-2.jar", Sha256: "new", Extension: "jar"}},
+			},
+			mockSetup: func(repo *repomocks.MockRepository, tx *repomocks.MockTx) {
+				repo.EXPECT().GetArtifactVersion(mock.Anything, mock.Anything).Return(avRow, nil)
+				old := "old"
+				tx.EXPECT().ListArtifactVersionAssets(mock.Anything, int64(10)).Return([]db.ArtifactVersionedAsset{
+					{DownloadUrl: "https://repo.example/a-1.jar", Md5: &old},
+				}, nil)
+				tx.EXPECT().UpdateArtifactVersionCommitBody(mock.Anything, db.UpdateArtifactVersionCommitBodyParams{ID: 10}).Return(nil)
+				tx.EXPECT().DeleteArtifactVersionAssets(mock.Anything, int64(10)).Return(nil)
+				tx.EXPECT().CreateArtifactVersionAsset(mock.Anything, mock.Anything).Return(db.ArtifactVersionedAsset{}, nil)
+				repo.EXPECT().WithTx(mock.Anything, mock.Anything).RunAndReturn(
+					func(ctx context.Context, fn func(repository.Tx) error) error {
+						return fn(tx)
+					},
+				)
+			},
+			want: &activity.StoreVersionAssetsOutput{StoredCount: 1},
+		},
+		{
 			name: "version lookup error propagates",
 			input: activity.StoreVersionAssetsInput{
 				GroupID: groupID, ArtifactID: artifactID, Version: version,

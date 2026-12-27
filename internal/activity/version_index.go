@@ -138,34 +138,41 @@ func (a *VersionIndexActivities) StoreVersionAssets(ctx context.Context, input S
 	return &StoreVersionAssetsOutput{StoredCount: stored}, nil
 }
 
-// jarChanged reports whether the jar the commit is extracted from has a hash
-// that differs from the stored one. A hash missing on either side is not a
-// difference: release jars are immutable, and old rows lack some hashes.
+// jarChanged reports whether the jar the commit is extracted from differs
+// from the one stored. The same content under a new URL is not a change. A
+// stored jar at the same URL with no hash to compare is not one either: old
+// rows lack some hashes, and release jars are immutable.
 func jarChanged(stored []db.ArtifactVersionedAsset, incoming []domain.AssetInfo) bool {
 	candidate := PickBestJarCandidate(incoming)
-	if candidate == nil {
+	if candidate == nil || len(stored) == 0 {
 		return false
+	}
+	var jar domain.AssetInfo
+	for i := range incoming {
+		if incoming[i].DownloadURL == candidate.DownloadURL {
+			jar = incoming[i]
+			break
+		}
+	}
+	same := func(old *string, current string) bool {
+		return old != nil && current != "" && *old == current
 	}
 	differs := func(old *string, current string) bool {
 		return old != nil && current != "" && *old != current
 	}
-	for i := range incoming {
-		in := &incoming[i]
-		if in.DownloadURL != candidate.DownloadURL {
-			continue
+	for i := range stored {
+		st := &stored[i]
+		if same(st.Sha256, jar.Sha256) || same(st.Sha1, jar.Sha1) ||
+			same(st.Sha512, jar.Sha512) || same(st.Md5, jar.Md5) {
+			return false
 		}
-		for j := range stored {
-			st := &stored[j]
-			if st.DownloadUrl != in.DownloadURL {
-				continue
-			}
-			if differs(st.Sha256, in.Sha256) || differs(st.Sha1, in.Sha1) ||
-				differs(st.Sha512, in.Sha512) || differs(st.Md5, in.Md5) {
-				return true
-			}
+		if st.DownloadUrl == jar.DownloadURL && !differs(st.Sha256, jar.Sha256) && !differs(st.Sha1, jar.Sha1) &&
+			!differs(st.Sha512, jar.Sha512) && !differs(st.Md5, jar.Md5) {
+			return false
 		}
 	}
-	return false
+	// No stored asset is this jar: it was republished, possibly under a new URL.
+	return true
 }
 
 // BuildAndStoreTagsInput is the input for the BuildAndStoreTags activity.
