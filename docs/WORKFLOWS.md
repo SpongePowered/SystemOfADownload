@@ -61,7 +61,7 @@ GitHubAuthorResolutionWorkflow (singleton schedule, every 2m)
  │    ├── query the GitHub commit API when needed
  │    └── lock and merge artifact_versions.commit_body (JSONB)
  └── ContinueAsNew with the next keyset cursor
-      (also past a page that failed every attempt, unless it was rate limited)
+      (also past a page that failed every attempt, unless it was rate limited or the token was rejected)
 ```
 
 Keeping this workflow separate means Sonatype ingestion and git enrichment remain pure database/local-git operations. A GitHub outage or rate limit delays username resolution without delaying version ingestion, and unresolved historical rows are retried by later scheduled runs.
@@ -80,7 +80,7 @@ GitHubIssueReferenceWorkflow (singleton schedule, every 2m)
  │    ├── query the GitHub issues API for uncached keys
  │    └── lock and merge artifact_versions.commit_body (JSONB)
  └── ContinueAsNew with the next keyset cursor
-      (also past a page that failed every attempt, unless it was rate limited)
+      (also past a page that failed every attempt, unless it was rate limited or the token was rejected)
 ```
 
 It shares the GitHub token and the `artifact_versions` row lock with author resolution, and nothing else: its own marker, schedule and cache. Either workflow can be paused, fail or be absent without affecting the other.
@@ -130,7 +130,7 @@ Change IDs in use:
 | Change ID | Workflow | Old branch can be deleted |
 |-----------|----------|---------------------------|
 | `readable-child-ids` | `VersionSyncWorkflow` | 30 minutes (the execution timeout) after the release that added it is current |
-| `submodule-pointers-from-git` | `ChangelogVersionWorkflow` | once no `ChangelogVersionWorkflow` started before the release that added it is open; scheduled ones die with their `VersionSyncWorkflow` root within 30 minutes. Check with `temporal workflow list --query 'WorkflowType="ChangelogVersionWorkflow" AND ExecutionStatus="Running" AND StartTime < "<release time>"'` |
+| `submodule-pointers-from-git` | `ChangelogVersionWorkflow` | once no `ChangelogVersionWorkflow` started before the release that added it is open. They are started with the abandon parent-close policy, so they outlive their `VersionSyncWorkflow` root. Check with `temporal workflow list --query 'WorkflowType="ChangelogVersionWorkflow" AND ExecutionStatus="Running" AND StartTime < "<release time>"'` |
 
 To delete an old branch, keep the `GetVersion` call with its minimum raised to 1, and drop the histories that took the deleted branch (they would now fail by design).
 
@@ -169,6 +169,8 @@ Empty `Source` defaults to `search` for backward compatibility with any schedule
 4. Compute version ordering and extract schema-driven tags for **all** versions.
 
 The ordering step runs for all versions (not just new ones) because `sort_order` is a relative ranking that must be recomputed when new versions are inserted. The `ForceReindex` flag is useful for backfilling data after schema changes (e.g. new asset columns).
+
+A reindex replaces every version's assets but does not read a jar again when the version already has a commit: `ExtractCommitFromJar` answers from the database, and `StoreCommitInfo` leaves a version that already holds the same commit alone, so its enrichment and changelog survive. The jar is downloaded and read again only when it was republished, meaning no stored asset has the same hash as the jar, or the same URL with no hash to compare. `StoreVersionAssets` then clears the stored commit first. A version whose jar holds no commit is downloaded on every reindex.
 
 ### VersionBatchIndexWorkflow
 
@@ -321,8 +323,9 @@ The resolution activity records the next version index in a Temporal heartbeat, 
 Transient failures (database or GitHub errors) fail the activity so Temporal retries it, up to five attempts with a 10 minute start-to-close budget per attempt and no schedule-to-close cap — a rate-limited attempt may wait out the reset (up to ~an hour) before retrying, with the chain's 2 hour execution timeout as the backstop. What happens when retries are exhausted depends on the cause:
 
 - **Rate limit** (ApplicationError type `GithubRateLimit`): the run fails and the chain ends. Older pages would hit the same limit, so the next scheduled tick starts a fresh chain instead.
+- **Rejected token** (ApplicationError type `GithubUnauthorized`): not retried; the run fails and the chain ends, since every other lookup would be rejected too.
 - **Cancellation**: the run ends cancelled.
-- **Anything else**: the workflow logs `skipping GitHub author page after final failure` with the page's newest and oldest version IDs, then continues as new past that page. Every chain restarts from the newest unresolved version, so failing here would put all older versions behind one page that fails the same way on every tick. During a full GitHub or database outage a chain can skip many pages this way before it ends; it does no harm, and the following chains pick those versions up again.
+- **Anything else**: the workflow logs `skipping GitHub author page after final failure` with the page's newest and oldest version IDs, then continues as new past that page. Every chain restarts from the newest unresolved version, so failing here would put all older versions behind one page that fails the same way on every tick. During a full GitHub outage a chain can skip many pages this way before it ends; it does no harm, and the following chains pick those versions up again.
 
 In every case no marker is stamped on the failed page, so nothing is lost and a later chain retries it. Versions that can never resolve (row deleted, or a `commit_body` that no longer parses) are logged and skipped, so a single bad row cannot stall the backfill. GitHub rate-limit responses use `Retry-After` (secondary/abuse limits) or `X-RateLimit-Reset` (primary limit) to set Temporal's next retry delay.
 
@@ -403,7 +406,8 @@ Redirects are never followed, so a lookup cannot leave the repository it named. 
 | Condition | Outcome |
 |-----------|---------|
 | Issue missing, moved, or otherwise unusable | Cached as a miss; the version is still stamped |
-| Transport error, 5xx, bad credentials | Activity fails and is retried (5 attempts). After the last attempt the workflow logs it and continues past the page; those versions keep no marker and are retried by the next chain |
+| Transport error, 5xx | Activity fails and is retried (5 attempts). After the last attempt the workflow logs it and continues past the page; those versions keep no marker and are retried by the next chain |
+| Bad credentials (401) | Not retried. The run fails with `GithubUnauthorized` and the chain ends |
 | Rate limited, or fewer than 500 requests left in the hour | Activity fails with `GithubRateLimit` and a retry delay until the reset. After the last attempt the chain ends; the next tick resumes from the cache |
 | `GITHUB_TOKEN` unset, or allowlist `none` | The fetch activity returns an empty page; versions stay unstamped |
 | Version deleted, or `commit_body` no longer parses | Logged and skipped |
@@ -631,7 +635,7 @@ Enriches version commit records with full git details (message, author, date, su
 
 1. **Enrichment phase** (parallel): For each version with a commit SHA but no enrichment, clones the git repo (bare, cached on the worker), resolves full commit details via `git show`, and resolves submodule SHAs from `.gitmodules`. Different versions can be enriched in parallel.
 
-2. **Changelog phase** (sequential): For each version in ascending sort order, computes `git log prevSHA..curSHA` for the main repo and each submodule where the pointer changed. Each changelog commit is stored with its subject and body; changelogs computed before bodies were kept gain them on a `ForceChangelog` sync. Sequential processing guarantees N-1 is enriched before N computes its changelog.
+2. **Changelog phase** (sequential): For each version in ascending sort order, computes `git log prevSHA..curSHA` for the main repo and each submodule where the pointer changed. Each changelog commit is stored with its subject and body. A body is cut at 2 KB, and once the bodies of one repository's changelog reach 256 KB of JSON the remaining commits keep only their subject, so the stored changelog stays under Temporal's 2 MB payload limit. Changelogs computed before bodies were kept gain them on a `ForceChangelog` sync. Sequential processing guarantees N-1 is enriched before N computes its changelog.
 
 **Worker-local git cache:** Git repos are stored as bare clones under `$GIT_CACHE_DIR` (default `/var/cache/soad/git`). A per-repo mutex prevents concurrent git operations on the same directory. `MaxConcurrentLocalActivityExecutionSize: 4` caps total simultaneous git operations.
 
