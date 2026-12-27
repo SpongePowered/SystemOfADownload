@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.8.0](https://github.com/SpongePowered/SystemOfADownload/compare/v0.7.1...v0.8.0) (2026-12-27)
+
+
+### Features
+
+* **changelog:** resolve issue and PR references ([495bc9b](https://github.com/SpongePowered/SystemOfADownload/commit/495bc9b57f93d69ea78051d274faec98106e6246))
+
+
+### Bug Fixes
+
+* **activity:** keep processed builds on reindex ([e12a7e4](https://github.com/SpongePowered/SystemOfADownload/commit/e12a7e486a2a2be83e48acc9a02fa25d92f81d51))
+* **changelog:** diff builds against true predecessors ([c72bee9](https://github.com/SpongePowered/SystemOfADownload/commit/c72bee9c515272d4c8139de3db6bd42ce2ae9f43))
+* **changelog:** ignore issue URLs inside other URLs ([709012a](https://github.com/SpongePowered/SystemOfADownload/commit/709012ad26dffff55fa452ccc074ea8998925b48))
+* **db:** make the author resolution index monotonic ([f39b15b](https://github.com/SpongePowered/SystemOfADownload/commit/f39b15b784bdc2601b7fbe62b028e0e41d41aad7))
+* **frontend:** show every changelog commit's body ([7e1d0eb](https://github.com/SpongePowered/SystemOfADownload/commit/7e1d0eb8fe6c00898ab9f3ddb2e3891378ab1f6c))
+* **workflow:** keep v0.7.1 changelog runs replayable ([4e03b54](https://github.com/SpongePowered/SystemOfADownload/commit/4e03b54cd3612ca4f1ef82525d9d97cb659abdbc))
+* **workflow:** skip a failing author resolution page ([2868593](https://github.com/SpongePowered/SystemOfADownload/commit/286859342386a0453cd64b2f904891f0ba8b5af6))
+
 ## [0.7.1](https://github.com/SpongePowered/SystemOfADownload/compare/v0.7.0...v0.7.1) (2026-10-08)
 
 
