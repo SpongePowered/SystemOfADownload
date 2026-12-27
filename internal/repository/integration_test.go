@@ -188,6 +188,40 @@ func TestIntegration_GetVersionDetail_NotFound(t *testing.T) {
 	}
 }
 
+func TestIntegration_GetCommitBodyByAssetURL(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	repo := setupTestRepo(t)
+	ctx := t.Context()
+
+	body := []byte(`{"sha": "abc123"}`)
+	seedVersion(t, repo, "org.example", "example", "1.0", body, []db.CreateArtifactVersionAssetParams{
+		{DownloadUrl: "https://repo.example/example-1.0.jar"},
+	}, nil)
+	seedVersion(t, repo, "org.example", "example", "1.1", nil, []db.CreateArtifactVersionAssetParams{
+		{DownloadUrl: "https://repo.example/example-1.1.jar"},
+	}, nil)
+
+	got, err := repo.GetCommitBodyByAssetURL(ctx, "https://repo.example/example-1.0.jar")
+	if err != nil {
+		t.Fatalf("stored commit: %v", err)
+	}
+	if diff := cmp.Diff(string(body), string(got)); diff != "" {
+		t.Errorf("stored commit (-want +got):\n%s", diff)
+	}
+
+	got, err = repo.GetCommitBodyByAssetURL(ctx, "https://repo.example/example-1.1.jar")
+	if err != nil || got != nil {
+		t.Errorf("version without a commit: want nil body and no error, got %q, %v", got, err)
+	}
+
+	_, err = repo.GetCommitBodyByAssetURL(ctx, "https://repo.example/unknown.jar")
+	if !isNoRows(err) {
+		t.Errorf("unknown URL: want no rows, got %v", err)
+	}
+}
+
 func isNoRows(err error) bool {
 	for ; err != nil; err = unwrap(err) {
 		if err == pgx.ErrNoRows { //nolint:errorlint // direct sentinel check

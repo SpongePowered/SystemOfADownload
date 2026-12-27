@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"regexp"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	temporalactivity "go.temporal.io/sdk/activity"
 
@@ -93,6 +95,19 @@ func (a *VersionIndexActivities) StoreVersionAssets(ctx context.Context, input S
 
 	stored := 0
 	err = a.Repo.WithTx(ctx, func(tx repository.Tx) error {
+		// A republished jar may carry another commit: forget the stored one so
+		// ExtractCommitFromJar downloads it again. An unchanged jar keeps its
+		// commit, enrichment and changelog.
+		existing, err := tx.ListArtifactVersionAssets(ctx, av.ID)
+		if err != nil {
+			return fmt.Errorf("listing existing assets: %w", err)
+		}
+		if jarChanged(existing, input.Assets) {
+			err := tx.UpdateArtifactVersionCommitBody(ctx, db.UpdateArtifactVersionCommitBodyParams{ID: av.ID})
+			if err != nil {
+				return fmt.Errorf("clearing commit of republished jar: %w", err)
+			}
+		}
 		// Delete existing assets so re-syncs replace stale data
 		if err := tx.DeleteArtifactVersionAssets(ctx, av.ID); err != nil {
 			return fmt.Errorf("deleting existing assets: %w", err)
@@ -121,6 +136,36 @@ func (a *VersionIndexActivities) StoreVersionAssets(ctx context.Context, input S
 	}
 
 	return &StoreVersionAssetsOutput{StoredCount: stored}, nil
+}
+
+// jarChanged reports whether the jar the commit is extracted from has a hash
+// that differs from the stored one. A hash missing on either side is not a
+// difference: release jars are immutable, and old rows lack some hashes.
+func jarChanged(stored []db.ArtifactVersionedAsset, incoming []domain.AssetInfo) bool {
+	candidate := PickBestJarCandidate(incoming)
+	if candidate == nil {
+		return false
+	}
+	differs := func(old *string, current string) bool {
+		return old != nil && current != "" && *old != current
+	}
+	for i := range incoming {
+		in := &incoming[i]
+		if in.DownloadURL != candidate.DownloadURL {
+			continue
+		}
+		for j := range stored {
+			st := &stored[j]
+			if st.DownloadUrl != in.DownloadURL {
+				continue
+			}
+			if differs(st.Sha256, in.Sha256) || differs(st.Sha1, in.Sha1) ||
+				differs(st.Sha512, in.Sha512) || differs(st.Md5, in.Md5) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // BuildAndStoreTagsInput is the input for the BuildAndStoreTags activity.
@@ -256,7 +301,28 @@ type ExtractCommitFromJarOutput struct {
 }
 
 // ExtractCommitFromJar downloads a jar and inspects META-INF for commit SHA information.
+// A version that already has a commit is answered from the database without a
+// download: StoreVersionAssets clears the commit of a jar whose hash changed.
 func (a *VersionIndexActivities) ExtractCommitFromJar(ctx context.Context, input ExtractCommitFromJarInput) (*ExtractCommitFromJarOutput, error) {
+	body, err := a.Repo.GetCommitBodyByAssetURL(ctx, input.DownloadURL)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("looking up stored commit for %s: %w", input.DownloadURL, err)
+	}
+	if len(body) > 0 {
+		var stored domain.CommitInfo
+		if err := json.Unmarshal(body, &stored); err != nil {
+			return nil, fmt.Errorf("unmarshaling stored commit for %s: %w", input.DownloadURL, err)
+		}
+		if stored.Sha != "" {
+			// Only what a jar holds: the rest stays in the database and out of the history.
+			return &ExtractCommitFromJarOutput{CommitInfo: &domain.CommitInfo{
+				Sha:        stored.Sha,
+				Repository: stored.Repository,
+				Branch:     stored.Branch,
+			}}, nil
+		}
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, input.DownloadURL, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
@@ -272,21 +338,21 @@ func (a *VersionIndexActivities) ExtractCommitFromJar(ctx context.Context, input
 		return nil, fmt.Errorf("unexpected status %d downloading %s", resp.StatusCode, input.DownloadURL)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	jar, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("reading jar body: %w", err)
 	}
 
 	// Small or empty responses are corrupt/placeholder artifacts — skip gracefully
-	if len(body) < 100 {
+	if len(jar) < 100 {
 		return &ExtractCommitFromJarOutput{}, nil
 	}
 
-	commitInfo, err := extractCommitFromZip(body)
+	commitInfo, err := extractCommitFromZip(jar)
 	if err != nil {
 		// Invalid zip is not fatal — old/corrupt JARs exist on Sonatype
 		temporalactivity.GetLogger(ctx).Warn("failed to read JAR as zip, skipping commit extraction",
-			"url", input.DownloadURL, "error", err, "size", len(body))
+			"url", input.DownloadURL, "error", err, "size", len(jar))
 		return &ExtractCommitFromJarOutput{}, nil
 	}
 
@@ -388,6 +454,8 @@ type StoreCommitInfoInput struct {
 }
 
 // StoreCommitInfo stores extracted commit metadata on an artifact version.
+// A version that already holds this commit is left alone, so a reindex does
+// not wipe its enrichment and changelog.
 func (a *VersionIndexActivities) StoreCommitInfo(ctx context.Context, input StoreCommitInfoInput) error { //nolint:gocritic // Temporal activity signature requires value type
 	av, err := a.Repo.GetArtifactVersion(ctx, db.GetArtifactVersionParams{
 		GroupID:    input.GroupID,
@@ -404,6 +472,19 @@ func (a *VersionIndexActivities) StoreCommitInfo(ctx context.Context, input Stor
 	}
 
 	return a.Repo.WithTx(ctx, func(tx repository.Tx) error {
+		current, err := tx.GetArtifactVersionForUpdate(ctx, av.ID)
+		if err != nil {
+			return fmt.Errorf("reading version %d: %w", av.ID, err)
+		}
+		if len(current.CommitBody) > 0 {
+			var stored domain.CommitInfo
+			if err := json.Unmarshal(current.CommitBody, &stored); err != nil {
+				return fmt.Errorf("unmarshaling commit_body: %w", err)
+			}
+			if stored.Sha == input.CommitInfo.Sha {
+				return nil
+			}
+		}
 		return tx.UpdateArtifactVersionCommitBody(ctx, db.UpdateArtifactVersionCommitBodyParams{
 			ID:         av.ID,
 			CommitBody: commitJSON,

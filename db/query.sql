@@ -160,6 +160,15 @@ UPDATE artifact_versions
 SET commit_body = $2
 WHERE id = $1;
 
+-- name: GetCommitBodyByAssetURL :one
+-- shortcut: no index on download_url, one scan of the assets table per
+-- indexed version; add one if the scan shows up in reindex timings.
+SELECT av.commit_body
+FROM artifact_versions av
+JOIN artifact_versioned_assets a ON a.artifact_version_id = av.id
+WHERE a.download_url = $1
+LIMIT 1;
+
 -- name: GetArtifactVersionForUpdate :one
 SELECT * FROM artifact_versions
 WHERE id = $1

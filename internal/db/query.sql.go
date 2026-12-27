@@ -347,6 +347,23 @@ func (q *Queries) GetArtifactVersionSchema(ctx context.Context, arg GetArtifactV
 	return version_schema, err
 }
 
+const getCommitBodyByAssetURL = `-- name: GetCommitBodyByAssetURL :one
+SELECT av.commit_body
+FROM artifact_versions av
+JOIN artifact_versioned_assets a ON a.artifact_version_id = av.id
+WHERE a.download_url = $1
+LIMIT 1
+`
+
+// shortcut: no index on download_url, one scan of the assets table per
+// indexed version; add one if the scan shows up in reindex timings.
+func (q *Queries) GetCommitBodyByAssetURL(ctx context.Context, downloadUrl string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getCommitBodyByAssetURL, downloadUrl)
+	var commit_body []byte
+	err := row.Scan(&commit_body)
+	return commit_body, err
+}
+
 const getGitHubIssueCacheBatch = `-- name: GetGitHubIssueCacheBatch :many
 SELECT ref_key, kind, title, issue_created_at, suppressed, expires_at, updated_at FROM github_issue_cache
 WHERE ref_key = ANY($1::text[])

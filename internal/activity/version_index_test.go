@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/mock"
 
 	"github.com/spongepowered/systemofadownload/internal/activity"
@@ -117,6 +118,7 @@ func TestStoreVersionAssets(t *testing.T) {
 					GroupID: groupID, ArtifactID: artifactID, Version: version,
 				}).Return(avRow, nil)
 
+				tx.EXPECT().ListArtifactVersionAssets(mock.Anything, int64(10)).Return(nil, nil)
 				tx.EXPECT().DeleteArtifactVersionAssets(mock.Anything, int64(10)).Return(nil)
 
 				classifier := "sources"
@@ -136,6 +138,52 @@ func TestStoreVersionAssets(t *testing.T) {
 					Extension:         &ext,
 				}).Return(db.ArtifactVersionedAsset{}, nil)
 
+				repo.EXPECT().WithTx(mock.Anything, mock.Anything).RunAndReturn(
+					func(ctx context.Context, fn func(repository.Tx) error) error {
+						return fn(tx)
+					},
+				)
+			},
+			want: &activity.StoreVersionAssetsOutput{StoredCount: 1},
+		},
+		{
+			name: "unchanged jar hash keeps the stored commit",
+			input: activity.StoreVersionAssetsInput{
+				GroupID: groupID, ArtifactID: artifactID, Version: version,
+				Assets: []domain.AssetInfo{{DownloadURL: "https://repo.example/a.jar", Sha256: "same", Sha1: "new-only", Extension: "jar"}},
+			},
+			mockSetup: func(repo *repomocks.MockRepository, tx *repomocks.MockTx) {
+				repo.EXPECT().GetArtifactVersion(mock.Anything, mock.Anything).Return(avRow, nil)
+				same := "same"
+				tx.EXPECT().ListArtifactVersionAssets(mock.Anything, int64(10)).Return([]db.ArtifactVersionedAsset{
+					{DownloadUrl: "https://repo.example/a.jar", Sha256: &same},
+				}, nil)
+				// No UpdateArtifactVersionCommitBody expectation: the mock fails the test on a clear.
+				tx.EXPECT().DeleteArtifactVersionAssets(mock.Anything, int64(10)).Return(nil)
+				tx.EXPECT().CreateArtifactVersionAsset(mock.Anything, mock.Anything).Return(db.ArtifactVersionedAsset{}, nil)
+				repo.EXPECT().WithTx(mock.Anything, mock.Anything).RunAndReturn(
+					func(ctx context.Context, fn func(repository.Tx) error) error {
+						return fn(tx)
+					},
+				)
+			},
+			want: &activity.StoreVersionAssetsOutput{StoredCount: 1},
+		},
+		{
+			name: "changed jar hash clears the stored commit",
+			input: activity.StoreVersionAssetsInput{
+				GroupID: groupID, ArtifactID: artifactID, Version: version,
+				Assets: []domain.AssetInfo{{DownloadURL: "https://repo.example/a.jar", Sha256: "new", Extension: "jar"}},
+			},
+			mockSetup: func(repo *repomocks.MockRepository, tx *repomocks.MockTx) {
+				repo.EXPECT().GetArtifactVersion(mock.Anything, mock.Anything).Return(avRow, nil)
+				old := "old"
+				tx.EXPECT().ListArtifactVersionAssets(mock.Anything, int64(10)).Return([]db.ArtifactVersionedAsset{
+					{DownloadUrl: "https://repo.example/a.jar", Sha256: &old},
+				}, nil)
+				tx.EXPECT().UpdateArtifactVersionCommitBody(mock.Anything, db.UpdateArtifactVersionCommitBodyParams{ID: 10}).Return(nil)
+				tx.EXPECT().DeleteArtifactVersionAssets(mock.Anything, int64(10)).Return(nil)
+				tx.EXPECT().CreateArtifactVersionAsset(mock.Anything, mock.Anything).Return(db.ArtifactVersionedAsset{}, nil)
 				repo.EXPECT().WithTx(mock.Anything, mock.Anything).RunAndReturn(
 					func(ctx context.Context, fn func(repository.Tx) error) error {
 						return fn(tx)
@@ -328,10 +376,38 @@ func TestExtractCommitFromJar(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		jarData func() []byte
+		jarData func() []byte // nil: a download fails the test
+		stored  []byte
+		lookErr error
 		want    *activity.ExtractCommitFromJarOutput
 		wantErr bool
 	}{
+		{
+			name:   "stored commit is returned without a download",
+			stored: []byte(`{"sha":"abc123def","repository":"https://github.com/SpongePowered/Sponge","branch":"api-12","message":"enriched","enrichedAt":"2026-01-01T00:00:00Z"}`),
+			want: &activity.ExtractCommitFromJarOutput{
+				CommitInfo: &domain.CommitInfo{
+					Sha:        "abc123def",
+					Repository: "https://github.com/SpongePowered/Sponge",
+					Branch:     "api-12",
+				},
+			},
+		},
+		{
+			name:   "stored body without a commit downloads",
+			stored: []byte(`{"changelogStatus":"pending_predecessor"}`),
+			jarData: func() []byte {
+				return createTestJar(t, map[string]string{
+					"META-INF/MANIFEST.MF": "Manifest-Version: 1.0\nGit-Commit: deadbeef\n",
+				})
+			},
+			want: &activity.ExtractCommitFromJarOutput{CommitInfo: &domain.CommitInfo{Sha: "deadbeef"}},
+		},
+		{
+			name:    "lookup failure is an error, not a download",
+			lookErr: errors.New("connection refused"),
+			wantErr: true,
+		},
 		{
 			name: "extracts commit from git.properties",
 			jarData: func() []byte {
@@ -375,14 +451,27 @@ func TestExtractCommitFromJar(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			jarBytes := tt.jarData()
+			var jarBytes []byte
+			if tt.jarData != nil {
+				jarBytes = tt.jarData()
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.jarData == nil {
+					t.Error("jar downloaded although the commit is stored")
+				}
 				w.Header().Set("Content-Type", "application/java-archive")
 				_, _ = w.Write(jarBytes)
 			}))
 			t.Cleanup(server.Close)
 
-			a := &activity.VersionIndexActivities{HTTPClient: server.Client()}
+			lookErr := tt.lookErr
+			if lookErr == nil && tt.stored == nil {
+				lookErr = pgx.ErrNoRows
+			}
+			mockRepo := repomocks.NewMockRepository(t)
+			mockRepo.EXPECT().GetCommitBodyByAssetURL(mock.Anything, server.URL+"/test.jar").Return(tt.stored, lookErr)
+
+			a := &activity.VersionIndexActivities{Repo: mockRepo, HTTPClient: server.Client()}
 			got, err := a.ExtractCommitFromJar(t.Context(), activity.ExtractCommitFromJarInput{
 				DownloadURL: server.URL + "/test.jar",
 			})
@@ -398,6 +487,53 @@ func TestExtractCommitFromJar(t *testing.T) {
 			}
 			if diff := cmp.Diff(tt.want, got); diff != "" {
 				t.Fatalf("diff (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestStoreCommitInfo(t *testing.T) {
+	t.Parallel()
+
+	avRow := db.ArtifactVersion{ID: 10, ArtifactID: 1, Version: "8.0.0"}
+	input := activity.StoreCommitInfoInput{
+		GroupID: "org.spongepowered", ArtifactID: "spongeapi", Version: "8.0.0",
+		CommitInfo: domain.CommitInfo{Sha: "abc123"},
+	}
+
+	tests := []struct {
+		name      string
+		stored    []byte
+		wantWrite bool
+	}{
+		{name: "no stored commit is written", stored: nil, wantWrite: true},
+		{name: "another commit is replaced", stored: []byte(`{"sha":"old","message":"enriched"}`), wantWrite: true},
+		{name: "the same commit keeps its enrichment", stored: []byte(`{"sha":"abc123","message":"enriched"}`), wantWrite: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			mockRepo := repomocks.NewMockRepository(t)
+			mockTx := repomocks.NewMockTx(t)
+			mockRepo.EXPECT().GetArtifactVersion(mock.Anything, mock.Anything).Return(avRow, nil)
+			mockRepo.EXPECT().WithTx(mock.Anything, mock.Anything).RunAndReturn(
+				func(ctx context.Context, fn func(repository.Tx) error) error {
+					return fn(mockTx)
+				},
+			)
+			mockTx.EXPECT().GetArtifactVersionForUpdate(mock.Anything, int64(10)).
+				Return(db.ArtifactVersion{ID: 10, CommitBody: tt.stored}, nil)
+			if tt.wantWrite {
+				mockTx.EXPECT().UpdateArtifactVersionCommitBody(mock.Anything, db.UpdateArtifactVersionCommitBodyParams{
+					ID:         10,
+					CommitBody: []byte(`{"sha":"abc123"}`),
+				}).Return(nil)
+			}
+
+			a := &activity.VersionIndexActivities{Repo: mockRepo}
+			if err := a.StoreCommitInfo(t.Context(), input); err != nil {
+				t.Fatalf("unexpected error: %v", err)
 			}
 		})
 	}

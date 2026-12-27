@@ -55,7 +55,10 @@ var replayHistories = []struct {
 	{"v0.7.1/github-author-resolution-final-failure.json", "replay-author-fail", []int64{11}},
 	{"v0.7.1/github-author-resolution-page.json", "replay-author-ok", nil},
 	{"v0.7.1/version-batch-index.json", v071Index, nil},
-	{"v0.7.1/version-index.json", v071Index + "/version-index-1.2", nil},
+	// 17 is ExtractCommitFromJar scheduled, 23 is StoreCommitInfo scheduled: a
+	// reindex deployed mid-run finishes these on the activities that skip the
+	// jar download and keep a processed build.
+	{"v0.7.1/version-index.json", v071Index + "/version-index-1.2", []int64{17, 23}},
 	{"v0.7.1/version-ordering.json", "version-ordering-org.example-example-01a2b18a-988f-71f0-8ff5-f22ddffea32f", nil},
 	// 34 is the enrichment child started, with the ordering child done.
 	{"v0.7.1/version-sync.json", "replay-version-sync", []int64{34}},

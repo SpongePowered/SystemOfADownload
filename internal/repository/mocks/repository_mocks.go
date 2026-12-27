@@ -371,6 +371,74 @@ func (_c *MockReads_GetArtifactVersionSchema_Call) RunAndReturn(run func(ctx con
 	return _c
 }
 
+// GetCommitBodyByAssetURL provides a mock function for the type MockReads
+func (_mock *MockReads) GetCommitBodyByAssetURL(ctx context.Context, downloadUrl string) ([]byte, error) {
+	ret := _mock.Called(ctx, downloadUrl)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetCommitBodyByAssetURL")
+	}
+
+	var r0 []byte
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) ([]byte, error)); ok {
+		return returnFunc(ctx, downloadUrl)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) []byte); ok {
+		r0 = returnFunc(ctx, downloadUrl)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]byte)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = returnFunc(ctx, downloadUrl)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockReads_GetCommitBodyByAssetURL_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetCommitBodyByAssetURL'
+type MockReads_GetCommitBodyByAssetURL_Call struct {
+	*mock.Call
+}
+
+// GetCommitBodyByAssetURL is a helper method to define mock.On call
+//   - ctx context.Context
+//   - downloadUrl string
+func (_e *MockReads_Expecter) GetCommitBodyByAssetURL(ctx interface{}, downloadUrl interface{}) *MockReads_GetCommitBodyByAssetURL_Call {
+	return &MockReads_GetCommitBodyByAssetURL_Call{Call: _e.mock.On("GetCommitBodyByAssetURL", ctx, downloadUrl)}
+}
+
+func (_c *MockReads_GetCommitBodyByAssetURL_Call) Run(run func(ctx context.Context, downloadUrl string)) *MockReads_GetCommitBodyByAssetURL_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockReads_GetCommitBodyByAssetURL_Call) Return(bytes []byte, err error) *MockReads_GetCommitBodyByAssetURL_Call {
+	_c.Call.Return(bytes, err)
+	return _c
+}
+
+func (_c *MockReads_GetCommitBodyByAssetURL_Call) RunAndReturn(run func(ctx context.Context, downloadUrl string) ([]byte, error)) *MockReads_GetCommitBodyByAssetURL_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetDefaultTagValue provides a mock function for the type MockReads
 func (_mock *MockReads) GetDefaultTagValue(ctx context.Context, groupID string, artifactID string, tagKey string) (string, error) {
 	ret := _mock.Called(ctx, groupID, artifactID, tagKey)
@@ -3849,6 +3917,74 @@ func (_c *MockTx_GetArtifactVersionSchema_Call) RunAndReturn(run func(ctx contex
 	return _c
 }
 
+// GetCommitBodyByAssetURL provides a mock function for the type MockTx
+func (_mock *MockTx) GetCommitBodyByAssetURL(ctx context.Context, downloadUrl string) ([]byte, error) {
+	ret := _mock.Called(ctx, downloadUrl)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetCommitBodyByAssetURL")
+	}
+
+	var r0 []byte
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) ([]byte, error)); ok {
+		return returnFunc(ctx, downloadUrl)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) []byte); ok {
+		r0 = returnFunc(ctx, downloadUrl)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]byte)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = returnFunc(ctx, downloadUrl)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockTx_GetCommitBodyByAssetURL_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetCommitBodyByAssetURL'
+type MockTx_GetCommitBodyByAssetURL_Call struct {
+	*mock.Call
+}
+
+// GetCommitBodyByAssetURL is a helper method to define mock.On call
+//   - ctx context.Context
+//   - downloadUrl string
+func (_e *MockTx_Expecter) GetCommitBodyByAssetURL(ctx interface{}, downloadUrl interface{}) *MockTx_GetCommitBodyByAssetURL_Call {
+	return &MockTx_GetCommitBodyByAssetURL_Call{Call: _e.mock.On("GetCommitBodyByAssetURL", ctx, downloadUrl)}
+}
+
+func (_c *MockTx_GetCommitBodyByAssetURL_Call) Run(run func(ctx context.Context, downloadUrl string)) *MockTx_GetCommitBodyByAssetURL_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockTx_GetCommitBodyByAssetURL_Call) Return(bytes []byte, err error) *MockTx_GetCommitBodyByAssetURL_Call {
+	_c.Call.Return(bytes, err)
+	return _c
+}
+
+func (_c *MockTx_GetCommitBodyByAssetURL_Call) RunAndReturn(run func(ctx context.Context, downloadUrl string) ([]byte, error)) *MockTx_GetCommitBodyByAssetURL_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetDefaultTagValue provides a mock function for the type MockTx
 func (_mock *MockTx) GetDefaultTagValue(ctx context.Context, groupID string, artifactID string, tagKey string) (string, error) {
 	ret := _mock.Called(ctx, groupID, artifactID, tagKey)
@@ -6276,6 +6412,74 @@ func (_c *MockRepository_GetArtifactVersionSchema_Call) Return(bytes []byte, err
 }
 
 func (_c *MockRepository_GetArtifactVersionSchema_Call) RunAndReturn(run func(ctx context.Context, arg db.GetArtifactVersionSchemaParams) ([]byte, error)) *MockRepository_GetArtifactVersionSchema_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// GetCommitBodyByAssetURL provides a mock function for the type MockRepository
+func (_mock *MockRepository) GetCommitBodyByAssetURL(ctx context.Context, downloadUrl string) ([]byte, error) {
+	ret := _mock.Called(ctx, downloadUrl)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetCommitBodyByAssetURL")
+	}
+
+	var r0 []byte
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) ([]byte, error)); ok {
+		return returnFunc(ctx, downloadUrl)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) []byte); ok {
+		r0 = returnFunc(ctx, downloadUrl)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]byte)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = returnFunc(ctx, downloadUrl)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockRepository_GetCommitBodyByAssetURL_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetCommitBodyByAssetURL'
+type MockRepository_GetCommitBodyByAssetURL_Call struct {
+	*mock.Call
+}
+
+// GetCommitBodyByAssetURL is a helper method to define mock.On call
+//   - ctx context.Context
+//   - downloadUrl string
+func (_e *MockRepository_Expecter) GetCommitBodyByAssetURL(ctx interface{}, downloadUrl interface{}) *MockRepository_GetCommitBodyByAssetURL_Call {
+	return &MockRepository_GetCommitBodyByAssetURL_Call{Call: _e.mock.On("GetCommitBodyByAssetURL", ctx, downloadUrl)}
+}
+
+func (_c *MockRepository_GetCommitBodyByAssetURL_Call) Run(run func(ctx context.Context, downloadUrl string)) *MockRepository_GetCommitBodyByAssetURL_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRepository_GetCommitBodyByAssetURL_Call) Return(bytes []byte, err error) *MockRepository_GetCommitBodyByAssetURL_Call {
+	_c.Call.Return(bytes, err)
+	return _c
+}
+
+func (_c *MockRepository_GetCommitBodyByAssetURL_Call) RunAndReturn(run func(ctx context.Context, downloadUrl string) ([]byte, error)) *MockRepository_GetCommitBodyByAssetURL_Call {
 	_c.Call.Return(run)
 	return _c
 }

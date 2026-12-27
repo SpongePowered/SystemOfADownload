@@ -34,6 +34,9 @@ type Querier interface {
 	GetArtifactVersionByID(ctx context.Context, id int64) (ArtifactVersion, error)
 	GetArtifactVersionForUpdate(ctx context.Context, id int64) (ArtifactVersion, error)
 	GetArtifactVersionSchema(ctx context.Context, arg GetArtifactVersionSchemaParams) ([]byte, error)
+	// shortcut: no index on download_url, one scan of the assets table per
+	// indexed version; add one if the scan shows up in reindex timings.
+	GetCommitBodyByAssetURL(ctx context.Context, downloadUrl string) ([]byte, error)
 	// Expired misses are left out so they are looked up again. Suppressed rows
 	// are always returned: a takedown must win even after its row expired.
 	GetGitHubIssueCacheBatch(ctx context.Context, refKeys []string) ([]GithubIssueCache, error)

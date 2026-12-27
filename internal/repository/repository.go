@@ -29,6 +29,7 @@ type Reads interface {
 	GetArtifactVersion(ctx context.Context, arg db.GetArtifactVersionParams) (db.ArtifactVersion, error)
 	GetArtifactVersionByID(ctx context.Context, id int64) (db.ArtifactVersion, error)
 	GetArtifactVersionSchema(ctx context.Context, arg db.GetArtifactVersionSchemaParams) ([]byte, error)
+	GetCommitBodyByAssetURL(ctx context.Context, downloadUrl string) ([]byte, error)
 	GetGitHubIssueCacheBatch(ctx context.Context, refKeys []string) ([]db.GithubIssueCache, error)
 	GetGitHubUserCacheBatch(ctx context.Context, authorEmails []string) ([]db.GithubUserCache, error)
 	GetGroup(ctx context.Context, mavenID string) (db.Group, error)
