@@ -102,8 +102,10 @@ var (
 	)
 	// Scheme and host are case-insensitive; the host must be exactly
 	// github.com, so userinfo, ports, subdomains and lookalikes do not match.
+	// The leading group is the same stand-in for a look-behind: a URL inside
+	// another URL, such as a redirect's query string, is not a reference.
 	issueURLPattern = regexp.MustCompile(
-		`(?i:https?://github\.com)/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})/(?:issues|pull)/([1-9][0-9]{0,4})`,
+		`(?:^|[^A-Za-z0-9_/&.=\-])((?i:https?://github\.com)/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})/(?:issues|pull)/([1-9][0-9]{0,4}))`,
 	)
 
 	// Names written in commit text mean different repositories in different
@@ -274,23 +276,23 @@ func tokenizeIssueReferences(text string) []issueToken {
 	// in the markdown [#N](url), not a second reference.
 	urlNumbers := make(map[int]bool)
 	for _, m := range issueURLPattern.FindAllStringSubmatchIndex(text, -1) {
-		end := m[1]
+		start, end := m[2], m[3]
 		for end < len(text) && !isSpaceByte(text[end]) {
 			end++
 		}
-		for i := m[0]; i < end; i++ {
+		for i := start; i < end; i++ {
 			scan[i] = ' '
 		}
-		if (m[0] > 0 && isWordByte(text[m[0]-1])) || (m[1] < len(text) && isWordByte(text[m[1]])) {
+		if m[3] < len(text) && isWordByte(text[m[3]]) {
 			continue
 		}
-		owner, repo := text[m[2]:m[3]], text[m[4]:m[5]]
-		number, err := strconv.Atoi(text[m[6]:m[7]])
+		owner, repo := text[m[4]:m[5]], text[m[6]:m[7]]
+		number, err := strconv.Atoi(text[m[8]:m[9]])
 		if err != nil || !validIssueRepo(repo) {
 			continue
 		}
 		urlNumbers[number] = true
-		tokens = append(tokens, issueToken{pos: m[0], raw: text[m[0]:m[1]], owner: owner, repo: repo, number: number})
+		tokens = append(tokens, issueToken{pos: start, raw: text[start:m[3]], owner: owner, repo: repo, number: number})
 	}
 
 	blanked := string(scan)

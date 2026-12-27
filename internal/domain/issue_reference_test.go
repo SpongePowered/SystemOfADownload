@@ -206,6 +206,17 @@ func TestResolveIssueLookupKeys(t *testing.T) {
 			want: []string{"SpongePowered/SpongeForge#253 <- https://github.com/SpongePowered/Sponge/issues/253"},
 		},
 		{
+			name:  "URLs in brackets, quotes and next to each other",
+			text:  "(https://github.com/SpongePowered/Sponge/issues/1) <https://github.com/SpongePowered/Sponge/pull/2> \"https://github.com/SpongePowered/Sponge/issues/3\" https://github.com/SpongePowered/Sponge/issues/4",
+			owner: "SpongePowered", repo: "Sponge", date: in2022,
+			want: []string{
+				"SpongePowered/Sponge#1 <- https://github.com/SpongePowered/Sponge/issues/1",
+				"SpongePowered/Sponge#2 <- https://github.com/SpongePowered/Sponge/pull/2",
+				"SpongePowered/Sponge#3 <- https://github.com/SpongePowered/Sponge/issues/3",
+				"SpongePowered/Sponge#4 <- https://github.com/SpongePowered/Sponge/issues/4",
+			},
+		},
+		{
 			name: "URL lookalikes and bad boundaries",
 			text: strings.Join([]string{
 				"https://github.com.evil.tld/SpongePowered/Sponge/issues/1",
@@ -219,6 +230,9 @@ func TestResolveIssueLookupKeys(t *testing.T) {
 				"https://github.com/SpongePowered%2FSponge/issues/8",
 				"xhttps://github.com/SpongePowered/Sponge/issues/9",
 				"https://github.com/SpongePowered/../issues/10",
+				"https://evil.tld/r?u=https://github.com/SpongePowered/Sponge/issues/11",
+				"https://evil.tld/https://github.com/SpongePowered/Sponge/issues/12",
+				"https://evil.tld/a-https://github.com/SpongePowered/Sponge/issues/13",
 			}, " "),
 			owner: "SpongePowered", repo: "Sponge", date: in2022,
 		},
