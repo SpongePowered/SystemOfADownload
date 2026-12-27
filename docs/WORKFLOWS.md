@@ -113,6 +113,27 @@ worker.Options{
 
 A moved workflow replays its history on the new build, and the replay must issue the same commands the history records. A change to what a workflow schedules (an activity, a timer, a child workflow or that child's workflow ID) therefore has to sit behind `workflow.GetVersion`, or runs that are in flight during the deploy fail their workflow tasks with a non-determinism error until they time out. `VersionSyncWorkflow` has one such gate, `readable-child-ids`: a run that started its children before the IDs in [Reading the Temporal UI](#reading-the-temporal-ui) existed keeps the old ones. No scheduled sync run outlives its 30 minute execution timeout, so the old branch can be deleted (keeping the `GetVersion` call) in a release that goes out at least 30 minutes after this one. Rolling back to a build without the gate has the mirror problem: a run started on the newer build cannot replay on the older one, so pause the two sync schedules of each artifact and let open runs finish before rolling back.
 
+### Replay safety
+
+Every change to workflow code must keep the histories of the release in production replaying. Anything that changes the commands a run issues for a history it already has (an activity, local activity, timer, child workflow, child workflow ID, signal, or their order) goes behind `workflow.GetVersion(ctx, "<change-id>", workflow.DefaultVersion, 1)`, with the old code kept unchanged in the `DefaultVersion` branch. A decision taken only after an activity result arrives (such as continuing as new instead of failing) needs no gate: a run that has not reached it takes the new code.
+
+`TestReplayHistories` (`internal/workflow/replay_test.go`) replays the histories under `internal/workflow/testdata/replay/<release>/` against the current code, whole and cut at the events listed for each, and fails on a non-determinism error. To add a history:
+
+1. Run the workflow on the release to protect, on a throwaway dev server (`temporal server start-dev --port 7255 --search-attribute VersionSyncSource=Keyword --search-attribute ArtifactCoordinate=Keyword`) with fixture repositories, or take one from a real environment.
+2. Export it: `temporal workflow show -w <workflow-id> -r <run-id> -o json > internal/workflow/testdata/replay/<release>/<name>.json`. Check it holds no local paths, host names or secrets.
+3. Add a row to `replayHistories` with the original workflow ID (child workflow IDs derive from it) and the event IDs where an in-flight run is likely to wait, such as an activity being scheduled.
+
+The replayer does not compare activity inputs. A task scheduled by the old release runs on the new worker with the old input, so an activity whose input shape changes must still accept the old one until no such task can exist.
+
+Change IDs in use:
+
+| Change ID | Workflow | Old branch can be deleted |
+|-----------|----------|---------------------------|
+| `readable-child-ids` | `VersionSyncWorkflow` | 30 minutes (the execution timeout) after the release that added it is current |
+| `submodule-pointers-from-git` | `ChangelogVersionWorkflow` | once no `ChangelogVersionWorkflow` started before the release that added it is open; scheduled ones die with their `VersionSyncWorkflow` root within 30 minutes. Check with `temporal workflow list --query 'WorkflowType="ChangelogVersionWorkflow" AND ExecutionStatus="Running" AND StartTime < "<release time>"'` |
+
+To delete an old branch, keep the `GetVersion` call with its minimum raised to 1, and drop the histories that took the deleted branch (they would now fail by design).
+
 **Promotion flow:** After deployment, an ArgoCD PostSync Job promotes the new build:
 ```
 temporal worker deployment set-current-version \

@@ -301,15 +301,30 @@ func changelogVersionWork(ctx workflow.Context, input ChangelogVersionInput) err
 		}
 	}
 
-	// Step 5: Compute submodule changelogs
-	subChangelogs := computeSubmoduleChangelogs(
-		ctx,
-		localCtx,
-		gitActs,
-		submoduleSide{repoURL: prevRepo, sha: prevResult.CommitInfo.Sha},
-		submoduleSide{repoURL: currentRepo, sha: input.CommitSha},
-		0,
-	)
+	// Step 5: Compute submodule changelogs. A run that got here on v0.7.1 or
+	// earlier replays with the stored submodules; drop that branch once no such
+	// run can be open (see "Replay safety" in docs/WORKFLOWS.md).
+	var subChangelogs map[string]*domain.Changelog
+	if workflow.GetVersion(ctx, "submodule-pointers-from-git", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		subChangelogs = computeStoredSubmoduleChangelogs(
+			ctx,
+			localCtx,
+			gitActs,
+			currentRepo,
+			input.CommitSha,
+			prevResult,
+			0,
+		)
+	} else {
+		subChangelogs = computeSubmoduleChangelogs(
+			ctx,
+			localCtx,
+			gitActs,
+			submoduleSide{repoURL: prevRepo, sha: prevResult.CommitInfo.Sha},
+			submoduleSide{repoURL: currentRepo, sha: input.CommitSha},
+			0,
+		)
+	}
 
 	// Step 6: Build and store changelog on the enriched commit
 	changelog := &domain.Changelog{
@@ -403,6 +418,142 @@ func storeChangelogOnVersion(
 
 // maxSubmoduleDepth limits recursive submodule changelog resolution.
 const maxSubmoduleDepth = 3
+
+// computeStoredSubmoduleChangelogs is the v0.7.1 submodule changelog, kept
+// unchanged so runs started on it replay. It takes the previous pointers from
+// the submodules stored on the previous build, which miss every pointer that
+// build left alone.
+func computeStoredSubmoduleChangelogs(
+	ctx workflow.Context,
+	localCtx workflow.Context,
+	gitActs *activity.GitActivities,
+	repoURL string,
+	commitSha string,
+	prevResult activity.GetPreviousVersionCommitOutput,
+	depth int,
+) map[string]*domain.Changelog {
+	if depth >= maxSubmoduleDepth {
+		return nil
+	}
+	if prevResult.CommitInfo == nil || len(prevResult.CommitInfo.Submodules) == 0 {
+		return nil
+	}
+
+	// Build lookup: repo URL → previous SHA
+	prevSubSHAs := make(map[string]string)
+	for _, sub := range prevResult.CommitInfo.Submodules {
+		prevSubSHAs[sub.Repository] = sub.Sha
+	}
+
+	var cloneOut activity.EnsureRepoClonedOutput
+	err := workflow.ExecuteLocalActivity(localCtx, gitActs.ResolveRepo, activity.ResolveRepoInput{
+		RepoURL: repoURL,
+	}).Get(ctx, &cloneOut)
+	if err != nil {
+		return nil
+	}
+
+	var submoduleResult activity.ResolveSubmodulesOutput
+	readOpts := workflow.LocalActivityOptions{
+		StartToCloseTimeout: 30 * time.Second,
+		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
+	}
+	readCtx := workflow.WithLocalActivityOptions(ctx, readOpts)
+	err = workflow.ExecuteLocalActivity(readCtx, gitActs.ResolveSubmodules, activity.ResolveSubmodulesInput{
+		RepoPath: cloneOut.LocalPath,
+		Sha:      commitSha,
+	}).Get(ctx, &submoduleResult)
+	if err != nil {
+		return nil
+	}
+
+	result := make(map[string]*domain.Changelog)
+
+	for _, sub := range submoduleResult.Submodules {
+		prevSHA, ok := prevSubSHAs[sub.URL]
+		if !ok || prevSHA == sub.Sha {
+			continue // no change or new submodule
+		}
+
+		// Resolve submodule repo path (already cloned during enrichment)
+		var subClone activity.EnsureRepoClonedOutput
+		err := workflow.ExecuteLocalActivity(localCtx, gitActs.ResolveRepo, activity.ResolveRepoInput{
+			RepoURL: sub.URL,
+		}).Get(ctx, &subClone)
+		if err != nil {
+			continue
+		}
+
+		var changelogOut activity.ComputeChangelogOutput
+		err = workflow.ExecuteLocalActivity(localCtx, gitActs.ComputeChangelog, activity.ComputeChangelogInput{
+			RepoPath: subClone.LocalPath,
+			FromSHA:  prevSHA,
+			ToSHA:    sub.Sha,
+		}).Get(ctx, &changelogOut)
+		if err != nil {
+			continue
+		}
+
+		if len(changelogOut.Commits) > 0 {
+			subChangelog := &domain.Changelog{
+				PreviousVersion: prevSHA,
+				Commits:         toCommitSummaries(changelogOut.Commits, sub.URL),
+			}
+
+			// Recursively resolve nested submodules for this submodule repo
+			var nestedSubmodules activity.ResolveSubmodulesOutput
+			_ = workflow.ExecuteLocalActivity(readCtx, gitActs.ResolveSubmodules, activity.ResolveSubmodulesInput{
+				RepoPath: subClone.LocalPath,
+				Sha:      sub.Sha,
+			}).Get(ctx, &nestedSubmodules)
+
+			if len(nestedSubmodules.Submodules) > 0 {
+				var prevNestedSubmodules activity.ResolveSubmodulesOutput
+				_ = workflow.ExecuteLocalActivity(readCtx, gitActs.ResolveSubmodules, activity.ResolveSubmodulesInput{
+					RepoPath: subClone.LocalPath,
+					Sha:      prevSHA,
+				}).Get(ctx, &prevNestedSubmodules)
+
+				if len(prevNestedSubmodules.Submodules) > 0 {
+					var nestedPrevSubs []domain.SubmoduleCommit
+					for _, ns := range prevNestedSubmodules.Submodules {
+						nestedPrevSubs = append(nestedPrevSubs, domain.SubmoduleCommit{
+							Repository: ns.URL,
+							Sha:        ns.Sha,
+						})
+					}
+					nestedPrev := activity.GetPreviousVersionCommitOutput{
+						Found: true,
+						CommitInfo: &domain.CommitInfo{
+							Sha:        prevSHA,
+							Repository: sub.URL,
+							Submodules: nestedPrevSubs,
+						},
+					}
+					nested := computeStoredSubmoduleChangelogs(
+						ctx,
+						localCtx,
+						gitActs,
+						sub.URL,
+						sub.Sha,
+						nestedPrev,
+						depth+1,
+					)
+					if len(nested) > 0 {
+						subChangelog.SubmoduleChangelogs = nested
+					}
+				}
+			}
+
+			result[sub.URL] = subChangelog
+		}
+	}
+
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
 
 // submoduleSide is one end of a changelog: a commit and the repository it is in.
 type submoduleSide struct {
