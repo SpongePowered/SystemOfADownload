@@ -272,6 +272,27 @@ func TestChangelogVersionWorkflow(t *testing.T) {
 			},
 		},
 		{
+			name: "predecessor found to have no commit while waiting skips changelog",
+			input: workflow.ChangelogVersionInput{
+				VersionID: 11, ArtifactID: 1, Version: "1.12.2-7.4.7",
+				SortOrder: 100, CommitSha: "abc123",
+				GitRepositories: []string{"https://github.com/SpongePowered/Repo"},
+			},
+			mockSetup: func(env *testsuite.TestWorkflowEnvironment) {
+				// Not enriched yet, so the workflow waits and reads again.
+				env.OnActivity(changelogActs.GetPreviousVersionCommit, mock.Anything, mock.Anything).
+					Return(&activity.GetPreviousVersionCommitOutput{
+						Found: true, ID: 10, Version: "1.12.2-7.4.6",
+						CommitInfo: &domain.CommitInfo{Sha: "prev456"},
+					}, nil).Once()
+				env.OnActivity(changelogActs.CheckPreviousVersionEnriched, mock.Anything, mock.Anything).
+					Return(true, nil)
+				// Enriched as "commit not found": passed over, nothing earlier.
+				env.OnActivity(changelogActs.GetPreviousVersionCommit, mock.Anything, mock.Anything).
+					Return(&activity.GetPreviousVersionCommitOutput{Found: false}, nil).Once()
+			},
+		},
+		{
 			name: "no predecessor skips changelog",
 			input: workflow.ChangelogVersionInput{
 				VersionID: 10, ArtifactID: 1, Version: "1.12.2-7.1.0",

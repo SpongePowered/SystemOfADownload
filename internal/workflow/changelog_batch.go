@@ -250,12 +250,21 @@ func changelogVersionWork(ctx workflow.Context, input ChangelogVersionInput) err
 			// Timeout: mark as pending_predecessor and move on
 			return markPendingPredecessor(ctx, actCtx, changelogActs, input)
 		}
-		// Re-read the previous version's commit data now that it's enriched
+		// Re-read the previous version's commit data now that it's enriched.
+		// A fresh value: decoding over the first answer would keep its fields
+		// wherever the new one omits them.
+		var reread activity.GetPreviousVersionCommitOutput
 		err = workflow.ExecuteActivity(actCtx, changelogActs.GetPreviousVersionCommit, activity.GetPreviousVersionCommitInput{
 			VersionID: input.VersionID,
-		}).Get(ctx, &prevResult)
+		}).Get(ctx, &reread)
 		if err != nil {
 			return fmt.Errorf("re-reading previous version: %w", err)
+		}
+		prevResult = reread
+		// Enrichment can end with the commit not found; the lookup then passes
+		// that build over, and there may be no earlier one.
+		if !prevResult.Found || prevResult.CommitInfo == nil || prevResult.CommitInfo.Sha == "" {
+			return nil
 		}
 	}
 
