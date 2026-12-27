@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/temporal"
 
 	"github.com/spongepowered/systemofadownload/internal/activity"
 	"github.com/spongepowered/systemofadownload/internal/db"
 	"github.com/spongepowered/systemofadownload/internal/domain"
+	"github.com/spongepowered/systemofadownload/internal/githubapi"
 	"github.com/spongepowered/systemofadownload/internal/repository"
 	repomocks "github.com/spongepowered/systemofadownload/internal/repository/mocks"
 )
@@ -240,7 +243,7 @@ func TestResolveGitHubAuthorsBatchSkipsUnresolvableVersion(t *testing.T) {
 	}
 }
 
-func TestResolveGitHubAuthorsBatchRetriesTransientFailure(t *testing.T) {
+func TestResolveGitHubAuthorsBatchFailures(t *testing.T) {
 	t.Parallel()
 
 	body, err := json.Marshal(domain.CommitInfo{
@@ -253,25 +256,58 @@ func TestResolveGitHubAuthorsBatchRetriesTransientFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	repo := repomocks.NewMockRepository(t)
-	resolver := &fakeGitHubAuthorResolver{err: errors.New("github unavailable")}
-	repo.EXPECT().GetArtifactVersionByID(mock.Anything, int64(10)).
-		Return(db.ArtifactVersion{ID: 10, CommitBody: body}, nil)
-	repo.EXPECT().GetGitHubUserCacheBatch(mock.Anything, []string{"author@example.com"}).
-		Return(nil, nil)
-
-	activities := &activity.GitHubAuthorResolutionActivities{Repo: repo, GitHub: resolver}
-	env := newActivityEnv(t)
-	env.RegisterActivity(activities.ResolveGitHubAuthorsBatch)
-	_, err = env.ExecuteActivity(
-		activities.ResolveGitHubAuthorsBatch,
-		activity.ResolveGitHubAuthorsBatchInput{VersionIDs: []int64{10}},
-	)
-	if err == nil {
-		t.Fatal("ResolveGitHubAuthorsBatch() error = nil, want retryable failure")
+	tests := []struct {
+		name        string
+		resolveErr  error
+		wantMessage string
+		// wantUnauthorized is whether the error must be a non-retryable
+		// GithubUnauthorized application error.
+		wantUnauthorized bool
+	}{
+		{
+			name:        "transient failure stays retryable",
+			resolveErr:  errors.New("github unavailable"),
+			wantMessage: "github unavailable",
+		},
+		{
+			name:             "rejected token is not retried",
+			resolveErr:       fmt.Errorf("GitHub commit lookup: %w", githubapi.ErrUnauthorized),
+			wantMessage:      githubapi.ErrUnauthorized.Error(),
+			wantUnauthorized: true,
+		},
 	}
-	if !strings.Contains(err.Error(), "github unavailable") {
-		t.Fatalf("ResolveGitHubAuthorsBatch() error = %v", err)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			repo := repomocks.NewMockRepository(t)
+			repo.EXPECT().GetArtifactVersionByID(mock.Anything, int64(10)).
+				Return(db.ArtifactVersion{ID: 10, CommitBody: body}, nil)
+			repo.EXPECT().GetGitHubUserCacheBatch(mock.Anything, []string{"author@example.com"}).
+				Return(nil, nil)
+
+			activities := &activity.GitHubAuthorResolutionActivities{
+				Repo:   repo,
+				GitHub: &fakeGitHubAuthorResolver{err: tt.resolveErr},
+			}
+			env := newActivityEnv(t)
+			env.RegisterActivity(activities.ResolveGitHubAuthorsBatch)
+			_, err := env.ExecuteActivity(
+				activities.ResolveGitHubAuthorsBatch,
+				activity.ResolveGitHubAuthorsBatchInput{VersionIDs: []int64{10}},
+			)
+			if err == nil || !strings.Contains(err.Error(), tt.wantMessage) {
+				t.Fatalf("ResolveGitHubAuthorsBatch() error = %v, want one containing %q", err, tt.wantMessage)
+			}
+			var appErr *temporal.ApplicationError
+			isUnauthorized := errors.As(err, &appErr) && appErr.Type() == activity.GithubUnauthorizedErrorType &&
+				appErr.NonRetryable()
+			if isUnauthorized != tt.wantUnauthorized {
+				t.Errorf("error %v is a non-retryable GithubUnauthorized = %v, want %v",
+					err, isUnauthorized, tt.wantUnauthorized)
+			}
+		})
 	}
 }
 

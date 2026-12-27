@@ -1,0 +1,589 @@
+{
+  "events": [
+    {
+      "eventId": "1",
+      "eventTime": "2026-12-26T08:49:42.734714600Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+      "taskId": "1049433",
+      "workflowExecutionStartedEventAttributes": {
+        "workflowType": {
+          "name": "ChangelogBatchWorkflow"
+        },
+        "parentWorkflowNamespace": "default",
+        "parentWorkflowNamespaceId": "01a2b186-ec9b-7acb-ab75-d1a4c8c7755c",
+        "parentWorkflowExecution": {
+          "workflowId": "commit-enrichment-org.example-example-01a2b18a-988f-71f0-8ff5-f22ddffea32f",
+          "runId": "01a2b18a-9ab8-7050-9789-41c4f38a6b2f"
+        },
+        "parentInitiatedEventId": "20",
+        "taskQueue": {
+          "name": "version-sync",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJWZXJzaW9ucyI6W3siSUQiOjEsIkFydGlmYWN0SUQiOjEsIlZlcnNpb24iOiIxLjAiLCJTb3J0T3JkZXIiOjEsIkNvbW1pdFNoYSI6IjU3OGY1ODIyY2VkOTJmMmE2YWE4YjM5N2NkNTVjYzE2MjAyNThmN2IiLCJSZXBvc2l0b3J5IjoiaHR0cHM6Ly9jaGFuZ2Vsb2ctZml4dHVyZS50ZXN0L3NvYWQtcmVwbGF5L21haW4iLCJCcmFuY2giOiJtYWluIn0seyJJRCI6MiwiQXJ0aWZhY3RJRCI6MSwiVmVyc2lvbiI6IjEuMSIsIlNvcnRPcmRlciI6MiwiQ29tbWl0U2hhIjoiM2ZiMTQ1MzExN2FmNzU4Y2IyMDllMzc1OTk2N2UzMDk0NzhhMWVjMyIsIlJlcG9zaXRvcnkiOiJodHRwczovL2NoYW5nZWxvZy1maXh0dXJlLnRlc3Qvc29hZC1yZXBsYXkvbWFpbiIsIkJyYW5jaCI6Im1haW4ifSx7IklEIjozLCJBcnRpZmFjdElEIjoxLCJWZXJzaW9uIjoiMS4yIiwiU29ydE9yZGVyIjozLCJDb21taXRTaGEiOiIxNTQxZDY5M2FhN2UwMjY5YWQ2MTU3OTY5MTYwZDM3MDc4MWIwNjhmIiwiUmVwb3NpdG9yeSI6Imh0dHBzOi8vY2hhbmdlbG9nLWZpeHR1cmUudGVzdC9zb2FkLXJlcGxheS9tYWluIiwiQnJhbmNoIjoibWFpbiJ9XSwiR2l0UmVwb3NpdG9yaWVzIjpbImh0dHBzOi8vY2hhbmdlbG9nLWZpeHR1cmUudGVzdC9zb2FkLXJlcGxheS9tYWluIl0sIldpbmRvd1NpemUiOjUsIk9mZnNldCI6MCwiUHJvZ3Jlc3MiOjAsIkN1cnJlbnRSZWNvcmRzIjpudWxsfQ=="
+            }
+          ]
+        },
+        "workflowExecutionTimeout": "0s",
+        "workflowRunTimeout": "0s",
+        "workflowTaskTimeout": "10s",
+        "originalExecutionRunId": "01a2b18a-a34e-7ae7-b941-87b119b2ee23",
+        "firstExecutionRunId": "01a2b18a-a34e-7ae7-b941-87b119b2ee23",
+        "attempt": 1,
+        "firstWorkflowTaskBackoff": "0s",
+        "header": {},
+        "workflowId": "commit-enrichment-org.example-example-01a2b18a-988f-71f0-8ff5-f22ddffea32f/changelog-batch",
+        "rootWorkflowExecution": {
+          "workflowId": "replay-version-sync",
+          "runId": "01a2b18a-988f-71f0-8ff5-f22ddffea32f"
+        }
+      }
+    },
+    {
+      "eventId": "2",
+      "eventTime": "2026-12-26T08:49:42.737330400Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1049443",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "version-sync",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "3",
+      "eventTime": "2026-12-26T08:49:42.739638600Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1049450",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "2",
+        "identity": "replay-recorder",
+        "requestId": "40069a83-670c-46ca-a77d-df3f107b803c",
+        "historySizeBytes": "1279",
+        "workerVersion": {
+          "buildId": "795a18302553aab1f96079defd072b18"
+        }
+      }
+    },
+    {
+      "eventId": "4",
+      "eventTime": "2026-12-26T08:49:42.742845500Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1049456",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "2",
+        "startedEventId": "3",
+        "identity": "replay-recorder",
+        "workerVersion": {
+          "buildId": "795a18302553aab1f96079defd072b18"
+        },
+        "sdkMetadata": {
+          "langUsedFlags": [
+            7,
+            3
+          ],
+          "sdkName": "temporal-go",
+          "sdkVersion": "1.49.0"
+        },
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "5",
+      "eventTime": "2026-12-26T08:49:42.743361600Z",
+      "eventType": "EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED",
+      "taskId": "1049457",
+      "startChildWorkflowExecutionInitiatedEventAttributes": {
+        "namespace": "default",
+        "namespaceId": "01a2b186-ec9b-7acb-ab75-d1a4c8c7755c",
+        "workflowId": "commit-enrichment-org.example-example-01a2b18a-988f-71f0-8ff5-f22ddffea32f/changelog-batch/changelog-1.0",
+        "workflowType": {
+          "name": "ChangelogVersionWorkflow"
+        },
+        "taskQueue": {
+          "name": "version-sync",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJWZXJzaW9uSUQiOjEsIkFydGlmYWN0SUQiOjEsIlZlcnNpb24iOiIxLjAiLCJTb3J0T3JkZXIiOjEsIkNvbW1pdFNoYSI6IjU3OGY1ODIyY2VkOTJmMmE2YWE4YjM5N2NkNTVjYzE2MjAyNThmN2IiLCJSZXBvc2l0b3J5IjoiaHR0cHM6Ly9jaGFuZ2Vsb2ctZml4dHVyZS50ZXN0L3NvYWQtcmVwbGF5L21haW4iLCJHaXRSZXBvc2l0b3JpZXMiOlsiaHR0cHM6Ly9jaGFuZ2Vsb2ctZml4dHVyZS50ZXN0L3NvYWQtcmVwbGF5L21haW4iXX0="
+            }
+          ]
+        },
+        "workflowExecutionTimeout": "0s",
+        "workflowRunTimeout": "0s",
+        "workflowTaskTimeout": "10s",
+        "parentClosePolicy": "PARENT_CLOSE_POLICY_ABANDON",
+        "workflowTaskCompletedEventId": "4",
+        "workflowIdReusePolicy": "WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE",
+        "retryPolicy": {
+          "initialInterval": "1s",
+          "backoffCoefficient": 2,
+          "maximumInterval": "100s",
+          "maximumAttempts": 3
+        },
+        "header": {},
+        "inheritBuildId": true
+      }
+    },
+    {
+      "eventId": "6",
+      "eventTime": "2026-12-26T08:49:42.743361600Z",
+      "eventType": "EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED",
+      "taskId": "1049458",
+      "startChildWorkflowExecutionInitiatedEventAttributes": {
+        "namespace": "default",
+        "namespaceId": "01a2b186-ec9b-7acb-ab75-d1a4c8c7755c",
+        "workflowId": "commit-enrichment-org.example-example-01a2b18a-988f-71f0-8ff5-f22ddffea32f/changelog-batch/changelog-1.1",
+        "workflowType": {
+          "name": "ChangelogVersionWorkflow"
+        },
+        "taskQueue": {
+          "name": "version-sync",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJWZXJzaW9uSUQiOjIsIkFydGlmYWN0SUQiOjEsIlZlcnNpb24iOiIxLjEiLCJTb3J0T3JkZXIiOjIsIkNvbW1pdFNoYSI6IjNmYjE0NTMxMTdhZjc1OGNiMjA5ZTM3NTk5NjdlMzA5NDc4YTFlYzMiLCJSZXBvc2l0b3J5IjoiaHR0cHM6Ly9jaGFuZ2Vsb2ctZml4dHVyZS50ZXN0L3NvYWQtcmVwbGF5L21haW4iLCJHaXRSZXBvc2l0b3JpZXMiOlsiaHR0cHM6Ly9jaGFuZ2Vsb2ctZml4dHVyZS50ZXN0L3NvYWQtcmVwbGF5L21haW4iXX0="
+            }
+          ]
+        },
+        "workflowExecutionTimeout": "0s",
+        "workflowRunTimeout": "0s",
+        "workflowTaskTimeout": "10s",
+        "parentClosePolicy": "PARENT_CLOSE_POLICY_ABANDON",
+        "workflowTaskCompletedEventId": "4",
+        "workflowIdReusePolicy": "WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE",
+        "retryPolicy": {
+          "initialInterval": "1s",
+          "backoffCoefficient": 2,
+          "maximumInterval": "100s",
+          "maximumAttempts": 3
+        },
+        "header": {},
+        "inheritBuildId": true
+      }
+    },
+    {
+      "eventId": "7",
+      "eventTime": "2026-12-26T08:49:42.743880300Z",
+      "eventType": "EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED",
+      "taskId": "1049459",
+      "startChildWorkflowExecutionInitiatedEventAttributes": {
+        "namespace": "default",
+        "namespaceId": "01a2b186-ec9b-7acb-ab75-d1a4c8c7755c",
+        "workflowId": "commit-enrichment-org.example-example-01a2b18a-988f-71f0-8ff5-f22ddffea32f/changelog-batch/changelog-1.2",
+        "workflowType": {
+          "name": "ChangelogVersionWorkflow"
+        },
+        "taskQueue": {
+          "name": "version-sync",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJWZXJzaW9uSUQiOjMsIkFydGlmYWN0SUQiOjEsIlZlcnNpb24iOiIxLjIiLCJTb3J0T3JkZXIiOjMsIkNvbW1pdFNoYSI6IjE1NDFkNjkzYWE3ZTAyNjlhZDYxNTc5NjkxNjBkMzcwNzgxYjA2OGYiLCJSZXBvc2l0b3J5IjoiaHR0cHM6Ly9jaGFuZ2Vsb2ctZml4dHVyZS50ZXN0L3NvYWQtcmVwbGF5L21haW4iLCJHaXRSZXBvc2l0b3JpZXMiOlsiaHR0cHM6Ly9jaGFuZ2Vsb2ctZml4dHVyZS50ZXN0L3NvYWQtcmVwbGF5L21haW4iXX0="
+            }
+          ]
+        },
+        "workflowExecutionTimeout": "0s",
+        "workflowRunTimeout": "0s",
+        "workflowTaskTimeout": "10s",
+        "parentClosePolicy": "PARENT_CLOSE_POLICY_ABANDON",
+        "workflowTaskCompletedEventId": "4",
+        "workflowIdReusePolicy": "WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE",
+        "retryPolicy": {
+          "initialInterval": "1s",
+          "backoffCoefficient": 2,
+          "maximumInterval": "100s",
+          "maximumAttempts": 3
+        },
+        "header": {},
+        "inheritBuildId": true
+      }
+    },
+    {
+      "eventId": "8",
+      "eventTime": "2026-12-26T08:49:42.745992600Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_STARTED",
+      "taskId": "1049469",
+      "childWorkflowExecutionStartedEventAttributes": {
+        "namespace": "default",
+        "namespaceId": "01a2b186-ec9b-7acb-ab75-d1a4c8c7755c",
+        "initiatedEventId": "7",
+        "workflowExecution": {
+          "workflowId": "commit-enrichment-org.example-example-01a2b18a-988f-71f0-8ff5-f22ddffea32f/changelog-batch/changelog-1.2",
+          "runId": "01a2b18a-a358-7e5f-b496-59a91b3cdacf"
+        },
+        "workflowType": {
+          "name": "ChangelogVersionWorkflow"
+        },
+        "header": {}
+      }
+    },
+    {
+      "eventId": "9",
+      "eventTime": "2026-12-26T08:49:42.745992600Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1049470",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "replay-recorder:cbc6eab1-751c-4925-b703-7cabe6eaf91c",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "version-sync"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "10",
+      "eventTime": "2026-12-26T08:49:42.749092400Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_STARTED",
+      "taskId": "1049482",
+      "childWorkflowExecutionStartedEventAttributes": {
+        "namespace": "default",
+        "namespaceId": "01a2b186-ec9b-7acb-ab75-d1a4c8c7755c",
+        "initiatedEventId": "5",
+        "workflowExecution": {
+          "workflowId": "commit-enrichment-org.example-example-01a2b18a-988f-71f0-8ff5-f22ddffea32f/changelog-batch/changelog-1.0",
+          "runId": "01a2b18a-a35b-7858-aff5-8d62620cdba4"
+        },
+        "workflowType": {
+          "name": "ChangelogVersionWorkflow"
+        },
+        "header": {}
+      }
+    },
+    {
+      "eventId": "11",
+      "eventTime": "2026-12-26T08:49:42.752256900Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_STARTED",
+      "taskId": "1049494",
+      "childWorkflowExecutionStartedEventAttributes": {
+        "namespace": "default",
+        "namespaceId": "01a2b186-ec9b-7acb-ab75-d1a4c8c7755c",
+        "initiatedEventId": "6",
+        "workflowExecution": {
+          "workflowId": "commit-enrichment-org.example-example-01a2b18a-988f-71f0-8ff5-f22ddffea32f/changelog-batch/changelog-1.1",
+          "runId": "01a2b18a-a35e-721e-ad02-6e20313f8850"
+        },
+        "workflowType": {
+          "name": "ChangelogVersionWorkflow"
+        },
+        "header": {}
+      }
+    },
+    {
+      "eventId": "12",
+      "eventTime": "2026-12-26T08:49:42.754798400Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1049502",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "9",
+        "identity": "replay-recorder",
+        "requestId": "0a5686a5-0a26-4f29-811c-d91a9a0e9b7e",
+        "historySizeBytes": "4027",
+        "workerVersion": {
+          "buildId": "795a18302553aab1f96079defd072b18"
+        }
+      }
+    },
+    {
+      "eventId": "13",
+      "eventTime": "2026-12-26T08:49:42.761545100Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1049515",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "9",
+        "startedEventId": "12",
+        "identity": "replay-recorder",
+        "workerVersion": {
+          "buildId": "795a18302553aab1f96079defd072b18"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "14",
+      "eventTime": "2026-12-26T08:49:42.778916800Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED",
+      "taskId": "1049568",
+      "workflowExecutionSignaledEventAttributes": {
+        "signalName": "ChangelogVersionCompletion",
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "IjEuMCI="
+            }
+          ]
+        },
+        "identity": "history-service",
+        "header": {},
+        "externalWorkflowExecution": {
+          "workflowId": "commit-enrichment-org.example-example-01a2b18a-988f-71f0-8ff5-f22ddffea32f/changelog-batch/changelog-1.0",
+          "runId": "01a2b18a-a35b-7858-aff5-8d62620cdba4"
+        },
+        "requestId": "0382d68b-5039-4531-9451-57619af5aec5"
+      }
+    },
+    {
+      "eventId": "15",
+      "eventTime": "2026-12-26T08:49:42.778916800Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1049569",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "replay-recorder:cbc6eab1-751c-4925-b703-7cabe6eaf91c",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "version-sync"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "16",
+      "eventTime": "2026-12-26T08:49:42.784184500Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1049579",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "15",
+        "identity": "replay-recorder",
+        "requestId": "71fbc1fd-ecba-4981-ac1c-1d161532a65c",
+        "historySizeBytes": "4631",
+        "workerVersion": {
+          "buildId": "795a18302553aab1f96079defd072b18"
+        }
+      }
+    },
+    {
+      "eventId": "17",
+      "eventTime": "2026-12-26T08:49:42.788809Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1049585",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "15",
+        "startedEventId": "16",
+        "identity": "replay-recorder",
+        "workerVersion": {
+          "buildId": "795a18302553aab1f96079defd072b18"
+        },
+        "sdkMetadata": {
+          "langUsedFlags": [
+            5,
+            8
+          ]
+        },
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "18",
+      "eventTime": "2026-12-26T08:49:42.814294300Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED",
+      "taskId": "1049626",
+      "childWorkflowExecutionCompletedEventAttributes": {
+        "namespace": "default",
+        "namespaceId": "01a2b186-ec9b-7acb-ab75-d1a4c8c7755c",
+        "workflowExecution": {
+          "workflowId": "commit-enrichment-org.example-example-01a2b18a-988f-71f0-8ff5-f22ddffea32f/changelog-batch/changelog-1.0",
+          "runId": "01a2b18a-a35b-7858-aff5-8d62620cdba4"
+        },
+        "workflowType": {
+          "name": "ChangelogVersionWorkflow"
+        },
+        "initiatedEventId": "5",
+        "startedEventId": "10"
+      }
+    },
+    {
+      "eventId": "19",
+      "eventTime": "2026-12-26T08:49:42.814294300Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1049627",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "replay-recorder:cbc6eab1-751c-4925-b703-7cabe6eaf91c",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "version-sync"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "20",
+      "eventTime": "2026-12-26T08:49:42.864675800Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED",
+      "taskId": "1049647",
+      "workflowExecutionSignaledEventAttributes": {
+        "signalName": "ChangelogVersionCompletion",
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "IjEuMSI="
+            }
+          ]
+        },
+        "identity": "history-service",
+        "header": {},
+        "externalWorkflowExecution": {
+          "workflowId": "commit-enrichment-org.example-example-01a2b18a-988f-71f0-8ff5-f22ddffea32f/changelog-batch/changelog-1.1",
+          "runId": "01a2b18a-a35e-721e-ad02-6e20313f8850"
+        },
+        "requestId": "81306152-5a4c-49f3-a02b-e544e456b8e9"
+      }
+    },
+    {
+      "eventId": "21",
+      "eventTime": "2026-12-26T08:49:42.865193200Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1049649",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "19",
+        "identity": "replay-recorder",
+        "requestId": "02b501c8-f9a4-478a-b7b2-e690095033df",
+        "historySizeBytes": "5494",
+        "workerVersion": {
+          "buildId": "795a18302553aab1f96079defd072b18"
+        }
+      }
+    },
+    {
+      "eventId": "22",
+      "eventTime": "2026-12-26T08:49:42.868841700Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1049666",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "19",
+        "startedEventId": "21",
+        "identity": "replay-recorder",
+        "workerVersion": {
+          "buildId": "795a18302553aab1f96079defd072b18"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "23",
+      "eventTime": "2026-12-26T08:49:42.865709700Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED",
+      "taskId": "1049667",
+      "workflowExecutionSignaledEventAttributes": {
+        "signalName": "ChangelogVersionCompletion",
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "IjEuMiI="
+            }
+          ]
+        },
+        "identity": "history-service",
+        "header": {},
+        "externalWorkflowExecution": {
+          "workflowId": "commit-enrichment-org.example-example-01a2b18a-988f-71f0-8ff5-f22ddffea32f/changelog-batch/changelog-1.2",
+          "runId": "01a2b18a-a358-7e5f-b496-59a91b3cdacf"
+        },
+        "requestId": "e5a5c5c2-93a9-4d79-ad4c-eab15193dfdc"
+      }
+    },
+    {
+      "eventId": "24",
+      "eventTime": "2026-12-26T08:49:42.868841700Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1049668",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "replay-recorder:cbc6eab1-751c-4925-b703-7cabe6eaf91c",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "version-sync"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "25",
+      "eventTime": "2026-12-26T08:49:42.868841700Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1049669",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "24",
+        "identity": "replay-recorder",
+        "requestId": "request-from-RespondWorkflowTaskCompleted",
+        "historySizeBytes": "5616",
+        "workerVersion": {
+          "buildId": "795a18302553aab1f96079defd072b18"
+        }
+      }
+    },
+    {
+      "eventId": "26",
+      "eventTime": "2026-12-26T08:49:42.871475900Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1049672",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "24",
+        "startedEventId": "25",
+        "identity": "replay-recorder",
+        "workerVersion": {
+          "buildId": "795a18302553aab1f96079defd072b18"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "27",
+      "eventTime": "2026-12-26T08:49:42.871475900Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
+      "taskId": "1049673",
+      "workflowExecutionCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "Mw=="
+            }
+          ]
+        },
+        "workflowTaskCompletedEventId": "26"
+      }
+    }
+  ]
+}

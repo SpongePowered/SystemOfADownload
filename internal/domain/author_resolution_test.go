@@ -13,7 +13,7 @@ import (
 // authorResolutionPredicate matches the schema literal shared by the keyset
 // query and the partial index that has to serve it.
 var authorResolutionPredicate = regexp.MustCompile(
-	`\(commit_body->'authorResolution'->>'schema'\)\s+IS DISTINCT FROM\s+'(\d+)'`,
+	`COALESCE\(\(commit_body->'authorResolution'->>'schema'\)::int,\s*0\)\s*<\s*(\d+)`,
 )
 
 // TestAuthorResolutionSchemaMatchesSQL keeps domain.AuthorResolutionSchema in
@@ -25,9 +25,10 @@ var authorResolutionPredicate = regexp.MustCompile(
 // directions:
 //
 //   - Bumping the constant without updating the SQL means versions carrying the
-//     old schema are never selected, so the re-resolution never happens, while
-//     already-current versions are selected on every tick and skipped, churning
-//     the whole history every 2 minutes.
+//     old schema are never selected, so the re-resolution never happens.
+//   - Raising the SQL literal above the constant selects already-current
+//     versions on every tick only for Go to skip them, churning the whole
+//     history every 2 minutes.
 //   - Updating the query without a migration that replaces the index leaves the
 //     predicates unable to imply one another, so the keyset scan quietly stops
 //     being indexed.
@@ -52,7 +53,7 @@ func TestAuthorResolutionSchemaMatchesSQL(t *testing.T) {
 		}
 		for _, match := range matches {
 			if match[1] != want {
-				t.Errorf("%s: schema literal is '%s', want '%s' from "+
+				t.Errorf("%s: schema literal is %s, want %s from "+
 					"domain.AuthorResolutionSchema; bumping the constant also needs a "+
 					"migration replacing idx_versions_github_authors_unresolved",
 					path, match[1], want)

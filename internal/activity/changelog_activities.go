@@ -3,7 +3,11 @@ package activity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"go.temporal.io/sdk/temporal"
 
 	"github.com/spongepowered/systemofadownload/internal/db"
 	"github.com/spongepowered/systemofadownload/internal/domain"
@@ -147,8 +151,7 @@ func (a *ChangelogActivities) FetchEnrichedVersions(ctx context.Context, input F
 
 // GetPreviousVersionCommitInput is the input for GetPreviousVersionCommit.
 type GetPreviousVersionCommitInput struct {
-	ArtifactID int64
-	SortOrder  int32
+	VersionID int64
 }
 
 // GetPreviousVersionCommitOutput holds the previous version's commit data.
@@ -159,15 +162,27 @@ type GetPreviousVersionCommitOutput struct {
 	CommitInfo *domain.CommitInfo
 }
 
-// GetPreviousVersionCommit retrieves the commit info for the version immediately before the given sort order.
+// GetPreviousVersionCommit retrieves the commit info of the given version's
+// predecessor by its sort_order at the time of the call.
 func (a *ChangelogActivities) GetPreviousVersionCommit(ctx context.Context, input GetPreviousVersionCommitInput) (*GetPreviousVersionCommitOutput, error) {
-	av, err := a.Repo.GetPreviousVersion(ctx, db.GetPreviousVersionParams{
-		ArtifactID: input.ArtifactID,
-		SortOrder:  input.SortOrder,
-	})
+	// A task scheduled by a build whose input was {ArtifactID, SortOrder}
+	// decodes to a zero VersionID, which would read as "no predecessor" and
+	// store no changelog.
+	if input.VersionID <= 0 {
+		return nil, temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("version ID %d is not valid: the task was scheduled with a different input, "+
+				"probably by an older build", input.VersionID),
+			"InvalidInput",
+			nil,
+		)
+	}
+
+	av, err := a.Repo.GetPreviousVersion(ctx, input.VersionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &GetPreviousVersionCommitOutput{Found: false}, nil
+	}
 	if err != nil {
-		// pgx.ErrNoRows means there is no previous version
-		return &GetPreviousVersionCommitOutput{Found: false}, nil //nolint:nilerr // intentional: no previous version is not an error
+		return nil, fmt.Errorf("getting previous version of %d: %w", input.VersionID, err)
 	}
 
 	var info domain.CommitInfo
@@ -175,6 +190,15 @@ func (a *ChangelogActivities) GetPreviousVersionCommit(ctx context.Context, inpu
 		if err := json.Unmarshal(av.CommitBody, &info); err != nil {
 			return nil, fmt.Errorf("unmarshaling previous version commit_body: %w", err)
 		}
+	}
+	// This result lands in workflow history. Callers only read the head SHA,
+	// repository, enrichment marker and submodule SHAs, so the changelog (the
+	// bulk of the body) and the issue references (untrusted GitHub titles)
+	// stay out of it.
+	info.Changelog = nil
+	info.References = nil
+	for i := range info.Submodules {
+		info.Submodules[i].References = nil
 	}
 
 	return &GetPreviousVersionCommitOutput{
@@ -242,6 +266,9 @@ func (a *ChangelogActivities) StoreChangelog(ctx context.Context, input StoreCha
 		// A recomputed changelog introduces a fresh author set. Clear the
 		// marker so the durable resolver revisits this version.
 		info.AuthorResolution = nil
+		// Its commits are new objects with no references yet, so the issue
+		// reference resolver has to revisit the version as well.
+		info.IssueResolution = nil
 		// Only clear pending_predecessor status; preserve error statuses
 		// (e.g., error_commit_not_found from Phase 1).
 		if info.ChangelogStatus == "pending_predecessor" {

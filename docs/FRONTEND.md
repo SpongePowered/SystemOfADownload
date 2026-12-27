@@ -70,7 +70,7 @@ internal/frontend/
 - Experimental detection (`0.0-rc` or `snapshot` in version string)
 - Commit changelog with underlined links to GitHub commits
 - Commit body deduplication (body == message → clear; startsWith → strip)
-- Head commit body applied to first changelog entry
+- Every changelog commit with a body gets an expand control; the head commit body fills the first entry of changelogs stored before bodies were kept
 - Commit URL generation from `CommitInfo.Repository` + SHA (fallback for older data)
 - Submodule changelogs (indented, bordered, with repo name headers)
 - Show/collapse older commits (initial 5, expand/collapse toggle)

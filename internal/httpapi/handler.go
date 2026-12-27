@@ -17,6 +17,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 
 	"github.com/spongepowered/systemofadownload/api"
 	"github.com/spongepowered/systemofadownload/internal/activity"
@@ -71,6 +72,9 @@ func NewGitHubAuthorResolutionScheduleOptions() client.ScheduleOptions {
 			Jitter:    15 * time.Second,
 		},
 		Action: &client.ScheduleWorkflowAction{
+			// Temporal appends the scheduled time, so runs read as
+			// github-author-resolution-2026-12-18T19:00:00Z.
+			ID:        workflow.GitHubAuthorResolutionScheduleID,
 			Workflow:  workflow.GitHubAuthorResolutionWorkflow,
 			Args:      []any{workflow.GitHubAuthorResolutionInput{}},
 			TaskQueue: workflow.VersionSyncTaskQueue,
@@ -84,12 +88,42 @@ func NewGitHubAuthorResolutionScheduleOptions() client.ScheduleOptions {
 	}
 }
 
+// githubIssueReferenceExecutionTimeout bounds an entire backfill chain.
+const githubIssueReferenceExecutionTimeout = 2 * time.Hour
+
+// NewGitHubIssueReferenceScheduleOptions returns the singleton schedule that
+// resolves issue and pull request references in commit messages. It mirrors
+// the author resolution schedule so the two are operated the same way, and is
+// independent of it.
+func NewGitHubIssueReferenceScheduleOptions() client.ScheduleOptions {
+	return client.ScheduleOptions{
+		ID: workflow.GitHubIssueReferenceScheduleID,
+		Spec: client.ScheduleSpec{
+			Intervals: []client.ScheduleIntervalSpec{{Every: 2 * time.Minute}},
+			Jitter:    15 * time.Second,
+		},
+		Action: &client.ScheduleWorkflowAction{
+			ID:        workflow.GitHubIssueReferenceScheduleID,
+			Workflow:  workflow.GitHubIssueReferenceWorkflow,
+			Args:      []any{workflow.GitHubIssueReferenceInput{}},
+			TaskQueue: workflow.VersionSyncTaskQueue,
+			// Bounds the whole continue-as-new chain, so a wedged backfill is
+			// abandoned and restarted rather than hiding every later tick
+			// behind Overlap: SKIP.
+			WorkflowExecutionTimeout: githubIssueReferenceExecutionTimeout,
+		},
+		Overlap: enumspb.SCHEDULE_OVERLAP_POLICY_SKIP,
+		Note:    "Does nothing until GITHUB_TOKEN is set on the worker; ISSUE_REFERENCE_REPOS=none switches it off",
+	}
+}
+
 // NewFastVersionSyncScheduleOptions returns the ScheduleOptions for the 2m
 // maven-metadata.xml schedule. Exposed for the migration binary.
 //
-// The schedule auto-generates a unique workflow ID per fire (schedule ID +
-// timestamp). The per-schedule Overlap policy (BUFFER_ONE) handles self-
-// overlap; cross-schedule overlap with the hourly full schedule is rare
+// Temporal appends the scheduled time to the action's workflow ID, so each
+// run reads as version-sync-fast/<group>:<artifact>-2026-12-18T19:00:00Z. The
+// per-schedule Overlap policy (BUFFER_ONE) handles self-overlap;
+// cross-schedule overlap with the hourly full schedule is rare
 // (~seconds-scale window during jitter alignment) and the two runs simply
 // race — idempotency comes from the DB unique constraint on
 // artifact_versions(artifact_id, version) plus the pre-insert "versions
@@ -102,6 +136,7 @@ func NewFastVersionSyncScheduleOptions(groupID, artifactID string) client.Schedu
 			Jitter:    15 * time.Second,
 		},
 		Action: &client.ScheduleWorkflowAction{
+			ID:       fmt.Sprintf("version-sync-fast/%s:%s", groupID, artifactID),
 			Workflow: workflow.VersionSyncWorkflow,
 			Args: []any{workflow.VersionSyncInput{
 				GroupID:    groupID,
@@ -131,6 +166,7 @@ func NewFullVersionSyncScheduleOptions(groupID, artifactID string) client.Schedu
 			Jitter:    10 * time.Minute,
 		},
 		Action: &client.ScheduleWorkflowAction{
+			ID:       fmt.Sprintf("version-sync-full/%s:%s", groupID, artifactID),
 			Workflow: workflow.VersionSyncWorkflow,
 			Args: []any{workflow.VersionSyncInput{
 				GroupID:    groupID,
@@ -146,8 +182,8 @@ func NewFullVersionSyncScheduleOptions(groupID, artifactID string) client.Schedu
 
 // createDualVersionSyncSchedules creates both schedules for a newly registered
 // artifact. Logs (but does not fail the API call) on either schedule error —
-// the artifact is registered; an operator can re-create schedules via the
-// migration binary if one failed.
+// the artifact is registered, and EnsureVersionSyncSchedules creates a missing
+// schedule at the next server start.
 func createDualVersionSyncSchedules(ctx context.Context, schedules client.ScheduleClient, groupID, artifactID string) {
 	if _, err := schedules.Create(ctx, NewFastVersionSyncScheduleOptions(groupID, artifactID)); err != nil {
 		slog.ErrorContext(ctx, "failed to create fast version sync schedule",
@@ -157,6 +193,101 @@ func createDualVersionSyncSchedules(ctx context.Context, schedules client.Schedu
 		slog.ErrorContext(ctx, "failed to create full version sync schedule",
 			"groupID", groupID, "artifactID", artifactID, "error", err)
 	}
+}
+
+// ScheduleChange is what EnsureSchedule did to a schedule.
+type ScheduleChange string
+
+const (
+	ScheduleCreated   ScheduleChange = "created"
+	ScheduleRenamed   ScheduleChange = "workflow ID updated"
+	ScheduleUnchanged ScheduleChange = "unchanged"
+)
+
+// EnsureSchedule creates the schedule described by options. ScheduleClient.Create
+// never updates, so when the schedule already exists its action's workflow ID
+// is set to the one in options; that is how a schedule created by an older
+// build starts naming its runs the current way. Nothing else on an existing
+// schedule is reconciled: spec, policies, pause state and note stay as an
+// operator left them.
+func EnsureSchedule(
+	ctx context.Context,
+	schedules client.ScheduleClient,
+	options client.ScheduleOptions, //nolint:gocritic // matches ScheduleClient.Create, which takes it by value
+) (ScheduleChange, error) {
+	_, err := schedules.Create(ctx, options)
+	if err == nil {
+		return ScheduleCreated, nil
+	}
+	if !errors.Is(err, temporal.ErrScheduleAlreadyRunning) {
+		return "", fmt.Errorf("creating schedule %s: %w", options.ID, err)
+	}
+
+	want, ok := options.Action.(*client.ScheduleWorkflowAction)
+	if !ok {
+		return ScheduleUnchanged, nil
+	}
+	change := ScheduleUnchanged
+	err = schedules.GetHandle(ctx, options.ID).Update(ctx, client.ScheduleUpdateOptions{
+		DoUpdate: func(input client.ScheduleUpdateInput) (*client.ScheduleUpdate, error) {
+			action, ok := input.Description.Schedule.Action.(*client.ScheduleWorkflowAction)
+			if !ok || action.ID == want.ID {
+				return nil, temporal.ErrSkipScheduleUpdate
+			}
+			slog.InfoContext(ctx, "updating schedule action workflow ID",
+				"scheduleID", options.ID, "from", action.ID, "to", want.ID)
+			action.ID = want.ID
+			change = ScheduleRenamed
+			return &client.ScheduleUpdate{Schedule: &input.Description.Schedule}, nil
+		},
+	})
+	if err != nil {
+		return "", fmt.Errorf("updating schedule %s: %w", options.ID, err)
+	}
+	return change, nil
+}
+
+// EnsureVersionSyncSchedules runs EnsureSchedule for the fast and full sync
+// schedule of every registered artifact. A failure is logged and the rest
+// still run.
+func EnsureVersionSyncSchedules(ctx context.Context, service *app.Service, schedules client.ScheduleClient) {
+	groups, err := service.ListGroups(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "failed to list groups for version sync schedules", "error", err)
+		return
+	}
+	var checked, changed, failed int
+	for _, group := range groups {
+		artifactIDs, err := service.ListArtifacts(ctx, group.GroupID)
+		if err != nil {
+			slog.ErrorContext(ctx, "failed to list artifacts for version sync schedules",
+				"groupID", group.GroupID, "error", err)
+			failed++
+			continue
+		}
+		for _, artifactID := range artifactIDs {
+			options := []client.ScheduleOptions{
+				NewFastVersionSyncScheduleOptions(group.GroupID, artifactID),
+				NewFullVersionSyncScheduleOptions(group.GroupID, artifactID),
+			}
+			for i := range options {
+				checked++
+				change, err := EnsureSchedule(ctx, schedules, options[i])
+				switch {
+				case err != nil:
+					failed++
+					slog.ErrorContext(ctx, "failed to ensure version sync schedule",
+						"scheduleID", options[i].ID, "error", err)
+				case change != ScheduleUnchanged:
+					changed++
+					slog.InfoContext(ctx, "ensured version sync schedule",
+						"scheduleID", options[i].ID, "change", change)
+				}
+			}
+		}
+	}
+	slog.InfoContext(ctx, "version sync schedules reconciled",
+		"checked", checked, "changed", changed, "failed", failed)
 }
 
 // WorkflowStarter is a narrow interface for starting Temporal workflows.
@@ -169,6 +300,17 @@ type Handler struct {
 	workflows  WorkflowStarter
 	schedules  client.ScheduleClient
 	reqCounter metric.Int64Counter
+	// issueRepos lists the repositories whose issue references may be
+	// returned. The zero value returns none, so a handler built without it
+	// fails closed.
+	issueRepos domain.IssueRepoAllowlist
+}
+
+// WithIssueRepos sets the repositories whose issue references the API may
+// return. A stored reference to any other repository is dropped.
+func (h *Handler) WithIssueRepos(allow domain.IssueRepoAllowlist) *Handler {
+	h.issueRepos = allow
+	return h
 }
 
 func NewHandler(service *app.Service, workflows WorkflowStarter, schedules client.ScheduleClient) *Handler {
@@ -290,11 +432,11 @@ func (h *Handler) RegisterArtifact(ctx context.Context, request api.RegisterArti
 	// Create two Temporal Schedules for periodic version syncing:
 	//   fast: 2m interval, maven-metadata.xml, TriggerImmediately.
 	//   full: 1h interval, REST-API pagination (correctness backstop).
-	// Each schedule auto-generates workflow IDs per fire; cross-schedule
-	// concurrent runs are possible but rare (jitter windows of 15s and 10m
-	// respectively). Idempotency against concurrent runs is provided by the
-	// UNIQUE(artifact_id, version) constraint plus the "skip already-stored"
-	// filter inside StoreNewVersions.
+	// Each fire gets its own workflow ID (the action's ID plus the scheduled
+	// time); cross-schedule concurrent runs are possible but rare (jitter
+	// windows of 15s and 10m respectively). Idempotency against concurrent
+	// runs is provided by the UNIQUE(artifact_id, version) constraint plus the
+	// "skip already-stored" filter inside StoreNewVersions.
 	if h.schedules != nil {
 		createDualVersionSyncSchedules(ctx, h.schedules, request.GroupID, request.Body.ArtifactId)
 	}
@@ -586,7 +728,7 @@ func (h *Handler) GetLatestVersion(ctx context.Context, request api.GetLatestVer
 		return api.GetLatestVersion404Response{}, nil //nolint:nilerr // intentional: converts error to 404
 	}
 
-	return api.GetLatestVersion200JSONResponse(buildVersionInfoResponse(detail)), nil
+	return api.GetLatestVersion200JSONResponse(buildVersionInfoResponse(detail, h.issueRepos)), nil
 }
 
 func (h *Handler) GetVersionInfo(ctx context.Context, request api.GetVersionInfoRequestObject) (api.GetVersionInfoResponseObject, error) {
@@ -604,10 +746,12 @@ func (h *Handler) GetVersionInfo(ctx context.Context, request api.GetVersionInfo
 		return nil, err
 	}
 
-	return api.GetVersionInfo200JSONResponse(buildVersionInfoResponse(detail)), nil
+	return api.GetVersionInfo200JSONResponse(buildVersionInfoResponse(detail, h.issueRepos)), nil
 }
 
-func buildVersionInfoResponse(detail *app.VersionDetail) api.VersionInfo {
+// buildVersionInfoResponse is the only place commit data leaves the API.
+// issueRepos decides which stored issue references are returned.
+func buildVersionInfoResponse(detail *app.VersionDetail, issueRepos domain.IssueRepoAllowlist) api.VersionInfo {
 	assets := make([]api.Asset, len(detail.Assets))
 	for i, a := range detail.Assets {
 		classifier := a.Classifier
@@ -663,14 +807,20 @@ func buildVersionInfoResponse(detail *app.VersionDetail) api.VersionInfo {
 			if cl := commitInfo.Changelog; cl != nil && len(cl.Commits) > 0 {
 				for _, cs := range cl.Commits {
 					entries = append(entries, commitEntry{
-						Commit: commitSummaryToAPICommit(&cs, commitInfo.Repository),
+						Commit: commitSummaryToAPICommit(&cs, commitInfo.Repository, issueRepos),
 					})
+				}
+				// Changelogs stored before bodies were kept only cover the
+				// subject, so return the head commit's own set when the first
+				// entry is that commit.
+				if head := issueLinksToAPI(issueRepos.Links(commitInfo.References)); head != nil && cl.Commits[0].Sha == commitInfo.Sha {
+					entries[0].Commit.References = head
 				}
 				if len(cl.SubmoduleChangelogs) > 0 && len(entries) > 0 {
 					var subs []api.Commit
 					for repo, subCL := range cl.SubmoduleChangelogs {
 						for _, cs := range subCL.Commits {
-							subs = append(subs, *commitSummaryToAPICommit(&cs, repo))
+							subs = append(subs, *commitSummaryToAPICommit(&cs, repo, issueRepos))
 						}
 					}
 					if len(subs) > 0 {
@@ -678,7 +828,7 @@ func buildVersionInfoResponse(detail *app.VersionDetail) api.VersionInfo {
 					}
 				}
 			} else {
-				commit := commitInfoToAPICommit(&commitInfo)
+				commit := commitInfoToAPICommit(&commitInfo, issueRepos)
 				entries = append(entries, commitEntry{Commit: &commit})
 			}
 
@@ -727,7 +877,7 @@ func (h *Handler) PutArtifactSchema(ctx context.Context, request api.PutArtifact
 
 	// Trigger version ordering recomputation with new schema.
 	if h.workflows != nil {
-		workflowID := fmt.Sprintf("version-ordering-%s-%s", request.GroupID, request.ArtifactID)
+		workflowID := fmt.Sprintf("version-ordering/%s:%s", request.GroupID, request.ArtifactID)
 		_, err := h.workflows.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
 			ID:                       workflowID,
 			TaskQueue:                workflow.VersionSyncTaskQueue,
@@ -858,15 +1008,38 @@ func apiSchemaToDomain(schema *api.VersionSchema) *domain.VersionSchema {
 	}
 }
 
-func commitInfoToAPICommit(info *domain.CommitInfo) api.Commit {
+// issueLinksToAPI converts display-ready links to the API shape. It returns
+// nil for none, so the field is omitted rather than sent as an empty array.
+func issueLinksToAPI(links []domain.IssueLink) *[]api.IssueReference {
+	if len(links) == 0 {
+		return nil
+	}
+	references := make([]api.IssueReference, len(links))
+	for i, link := range links {
+		references[i] = api.IssueReference{
+			Repo:   link.Repo,
+			Number: link.Number,
+			Kind:   api.IssueReferenceKind(link.Kind),
+			Url:    link.URL,
+		}
+		if link.Title != "" {
+			title := link.Title
+			references[i].Title = &title
+		}
+	}
+	return &references
+}
+
+func commitInfoToAPICommit(info *domain.CommitInfo, issueRepos domain.IssueRepoAllowlist) api.Commit {
 	sha := info.Sha
 	link := info.URL
 	if link == "" && info.Repository != "" {
 		link = domain.CommitURL(info.Repository, info.Sha)
 	}
 	c := api.Commit{
-		Sha:  &sha,
-		Link: &link,
+		Sha:        &sha,
+		Link:       &link,
+		References: issueLinksToAPI(issueRepos.Links(info.References)),
 	}
 	if info.Message != "" {
 		c.Message = &info.Message
@@ -896,15 +1069,16 @@ func commitInfoToAPICommit(info *domain.CommitInfo) api.Commit {
 	return c
 }
 
-func commitSummaryToAPICommit(cs *domain.CommitSummary, repo string) *api.Commit {
+func commitSummaryToAPICommit(cs *domain.CommitSummary, repo string, issueRepos domain.IssueRepoAllowlist) *api.Commit {
 	sha := cs.Sha
 	link := cs.URL
 	if link == "" {
 		link = domain.CommitURL(repo, cs.Sha)
 	}
 	c := api.Commit{
-		Sha:  &sha,
-		Link: &link,
+		Sha:        &sha,
+		Link:       &link,
+		References: issueLinksToAPI(issueRepos.Links(cs.References)),
 	}
 	if cs.Message != "" {
 		c.Message = &cs.Message

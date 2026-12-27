@@ -1,3 +1,11 @@
+{{/*
+  Issue and pull request chips for one commit. They sit after the message, not
+  inside it: the message is already a link to the commit and anchors cannot
+  nest. The title is untrusted text from GitHub; html/template escapes it for
+  the attribute. No aria-label, so the title never becomes the link's name.
+*/}}
+{{define "issue-refs"}}{{if .}}<span class="issue-refs">{{range .}}<a class="issue-ref" href="{{.URL}}"{{if .Title}} title="{{.Title}}"{{end}} target="_blank" rel="noopener noreferrer">{{.Label}}</a>{{end}}</span>{{end}}{{end}}
+
 {{define "content"}}
 {{with .Page}}
 <main id="downloads">
@@ -112,10 +120,11 @@
                 <li class="commit" {{if ge $i 5}}hidden{{end}}>
                   {{if $c.Link}}<a href="{{$c.Link}}" target="_blank">{{$c.Message}}</a>
                   {{else}}{{$c.Message}}{{end}}
+                  {{template "issue-refs" $c.References}}
                   {{if $c.HasBody}}
                   <details>
                     <summary class="ellipsis-btn">&hellip;</summary>
-                    <pre class="commit-message">{{$c.Body}}</pre>
+                    <pre class="commit-message">{{linkify $c.Body}}</pre>
                   </details>
                   {{end}}
                   <div>{{if $c.AuthorLink}}<a href="{{$c.AuthorLink}}" target="_blank" rel="noopener noreferrer">{{$c.Author}}</a>{{else}}{{$c.Author}}{{end}}{{if $c.RelativeTime}} - <small title="{{$c.AbsoluteTime}}">{{$c.RelativeTime}}</small>{{end}}</div>
@@ -124,7 +133,7 @@
                 {{if gt (len .Commits) 5}}
                 <li class="more-commits">
                   <a class="show-more" onclick="var ol=this.closest('ol');ol.querySelectorAll('.commit[hidden]').forEach(function(e){e.hidden=false});this.parentElement.hidden=true;ol.querySelector('.fewer-commits').hidden=false;return false">
-                    Show {{len .Commits | subtract 5}} older commits.
+                    Show {{subtract (len .Commits) 5}} older commits.
                   </a>
                 </li>
                 <li class="fewer-commits" hidden>
@@ -144,6 +153,13 @@
                   <li class="commit">
                     {{if .Link}}<a href="{{.Link}}" target="_blank">{{.Message}}</a>
                     {{else}}{{.Message}}{{end}}
+                    {{template "issue-refs" .References}}
+                    {{if .HasBody}}
+                    <details>
+                      <summary class="ellipsis-btn">&hellip;</summary>
+                      <pre class="commit-message">{{linkify .Body}}</pre>
+                    </details>
+                    {{end}}
                     <div>{{if .AuthorLink}}<a href="{{.AuthorLink}}" target="_blank" rel="noopener noreferrer">{{.Author}}</a>{{else}}{{.Author}}{{end}}{{if .RelativeTime}} - <small title="{{.AbsoluteTime}}">{{.RelativeTime}}</small>{{end}}</div>
                   </li>
                   {{end}}

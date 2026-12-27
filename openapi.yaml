@@ -492,6 +492,50 @@ components:
           type: string
           format: date
           example: "2023-05-20T16:37:42Z"
+        references:
+          type: array
+          description: |
+            Issues and pull requests referenced by the commit message that
+            resolved to an existing item in a repository this deployment
+            lists. Omitted when there are none, or when resolution has not
+            run for this version yet.
+          items:
+            $ref: '#/components/schemas/IssueReference'
+    IssueReference:
+      type: object
+      required:
+        - repo
+        - number
+        - kind
+        - url
+      properties:
+        repo:
+          type: string
+          example: "SpongePowered/Sponge"
+          description: |
+            The repository the reference resolved to. This can differ from
+            the name written in the commit message: SpongePowered renamed
+            repositories, so an old "SpongeCommon#182" resolves to
+            "SpongePowered/Sponge".
+        number:
+          type: integer
+          example: 182
+        kind:
+          type: string
+          enum:
+            - issue
+            - pull
+        url:
+          type: string
+          format: URL
+          example: "https://github.com/SpongePowered/Sponge/issues/182"
+        title:
+          type: string
+          example: "Add launch files to gitignore"
+          description: |
+            The issue title as it was on GitHub when the reference was
+            resolved. Untrusted text written by whoever opened the issue:
+            escape it before rendering.
     Asset:
       type: object
       properties:

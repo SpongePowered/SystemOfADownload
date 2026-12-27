@@ -3,11 +3,14 @@ package activity_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/temporal"
 
 	"github.com/spongepowered/systemofadownload/internal/activity"
 	"github.com/spongepowered/systemofadownload/internal/db"
@@ -118,9 +121,13 @@ func TestFetchVersionsForEnrichment(t *testing.T) {
 func TestGetPreviousVersionCommit(t *testing.T) {
 	t.Parallel()
 
+	untrusted := []domain.IssueReference{{Raw: "#1", Repo: "SpongePowered/Sponge", Number: 1, Kind: "issue", Title: "untrusted"}}
 	enrichedJSON, _ := json.Marshal(domain.CommitInfo{
 		Sha: "abc123", Repository: "https://github.com/SpongePowered/SpongeVanilla",
 		EnrichedAt: "2026-03-22T12:00:00Z",
+		References: untrusted,
+		Submodules: []domain.SubmoduleCommit{{Repository: "https://github.com/SpongePowered/SpongeAPI.git", Sha: "sub", References: untrusted}},
+		Changelog:  &domain.Changelog{Commits: []domain.CommitSummary{{Sha: "abc123", References: untrusted}}},
 	})
 
 	tests := []struct {
@@ -129,14 +136,15 @@ func TestGetPreviousVersionCommit(t *testing.T) {
 		mockSetup func(t *testing.T, m *repomocks.MockRepository)
 		wantFound bool
 		wantSha   string
+		wantErr   string
+		// wantNonRetryable is only checked when wantErr is set.
+		wantNonRetryable bool
 	}{
 		{
 			name:  "returns previous version",
-			input: activity.GetPreviousVersionCommitInput{ArtifactID: 1, SortOrder: 100},
+			input: activity.GetPreviousVersionCommitInput{VersionID: 10},
 			mockSetup: func(t *testing.T, m *repomocks.MockRepository) {
-				m.EXPECT().GetPreviousVersion(t.Context(), db.GetPreviousVersionParams{
-					ArtifactID: 1, SortOrder: 100,
-				}).Return(db.ArtifactVersion{
+				m.EXPECT().GetPreviousVersion(t.Context(), int64(10)).Return(db.ArtifactVersion{
 					ID: 9, Version: "1.12.2-7.4.6", CommitBody: enrichedJSON,
 				}, nil)
 			},
@@ -145,13 +153,34 @@ func TestGetPreviousVersionCommit(t *testing.T) {
 		},
 		{
 			name:  "no previous version returns not found",
-			input: activity.GetPreviousVersionCommitInput{ArtifactID: 1, SortOrder: 1},
+			input: activity.GetPreviousVersionCommitInput{VersionID: 10},
 			mockSetup: func(t *testing.T, m *repomocks.MockRepository) {
-				m.EXPECT().GetPreviousVersion(t.Context(), db.GetPreviousVersionParams{
-					ArtifactID: 1, SortOrder: 1,
-				}).Return(db.ArtifactVersion{}, pgx.ErrNoRows)
+				m.EXPECT().GetPreviousVersion(t.Context(), int64(10)).Return(db.ArtifactVersion{}, pgx.ErrNoRows)
 			},
 			wantFound: false,
+		},
+		{
+			// What a task scheduled with the old {ArtifactID, SortOrder} input
+			// decodes to. The repository must not be asked.
+			name:             "zero version ID is a non-retryable error",
+			input:            activity.GetPreviousVersionCommitInput{},
+			wantErr:          "version ID 0",
+			wantNonRetryable: true,
+		},
+		{
+			name:             "negative version ID is a non-retryable error",
+			input:            activity.GetPreviousVersionCommitInput{VersionID: -4},
+			wantErr:          "version ID -4",
+			wantNonRetryable: true,
+		},
+		{
+			name:  "database error is returned for retry",
+			input: activity.GetPreviousVersionCommitInput{VersionID: 10},
+			mockSetup: func(t *testing.T, m *repomocks.MockRepository) {
+				m.EXPECT().GetPreviousVersion(t.Context(), int64(10)).
+					Return(db.ArtifactVersion{}, errors.New("connection refused"))
+			},
+			wantErr: "connection refused",
 		},
 	}
 
@@ -165,6 +194,17 @@ func TestGetPreviousVersionCommit(t *testing.T) {
 
 			acts := &activity.ChangelogActivities{Repo: mockRepo}
 			got, err := acts.GetPreviousVersionCommit(t.Context(), tt.input)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want one containing %q (result %+v)", err, tt.wantErr, got)
+				}
+				var appErr *temporal.ApplicationError
+				nonRetryable := errors.As(err, &appErr) && appErr.NonRetryable()
+				if nonRetryable != tt.wantNonRetryable {
+					t.Errorf("non-retryable = %v, want %v", nonRetryable, tt.wantNonRetryable)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -174,6 +214,18 @@ func TestGetPreviousVersionCommit(t *testing.T) {
 			}
 			if tt.wantFound && got.CommitInfo.Sha != tt.wantSha {
 				t.Errorf("SHA: want %s, got %s", tt.wantSha, got.CommitInfo.Sha)
+			}
+			if tt.wantFound {
+				// The result is recorded in workflow history: no changelog
+				// bulk, no GitHub-supplied titles, but the submodule SHAs the
+				// callers diff against must survive.
+				info := got.CommitInfo
+				if info.Changelog != nil || info.References != nil {
+					t.Errorf("changelog or references leaked into the activity result: %+v", info)
+				}
+				if len(info.Submodules) != 1 || info.Submodules[0].Sha != "sub" || info.Submodules[0].References != nil {
+					t.Errorf("Submodules = %+v, want the SHA kept and references stripped", info.Submodules)
+				}
 			}
 		})
 	}
@@ -217,14 +269,18 @@ func TestStoreChangelogLocksVersionBeforeMerge(t *testing.T) {
 	)
 	tx.EXPECT().GetArtifactVersionForUpdate(mock.Anything, int64(10)).
 		Return(db.ArtifactVersion{
-			ID:         10,
-			CommitBody: []byte(`{"sha":"abc","enrichedAt":"2026-07-27T00:00:00Z","authorResolution":{"at":"2026-07-27T01:00:00Z","unresolved":0,"schema":1}}`),
+			ID: 10,
+			CommitBody: []byte(`{"sha":"abc","enrichedAt":"2026-07-27T00:00:00Z",` +
+				`"authorResolution":{"at":"2026-07-27T01:00:00Z","unresolved":0,"schema":1},` +
+				`"issueResolution":{"at":"2026-07-27T01:00:00Z","schema":1,"references":2}}`),
 		}, nil)
 	tx.EXPECT().UpdateArtifactVersionCommitBody(mock.Anything, mock.MatchedBy(
 		func(params db.UpdateArtifactVersionCommitBodyParams) bool {
 			var info domain.CommitInfo
+			// Both resolvers must revisit a version whose changelog changed.
 			return json.Unmarshal(params.CommitBody, &info) == nil &&
-				info.AuthorResolution == nil
+				info.AuthorResolution == nil &&
+				info.IssueResolution == nil
 		},
 	)).Return(nil)
 

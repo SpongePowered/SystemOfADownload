@@ -330,14 +330,25 @@ func splitMessage(msg string) (subject, body string) {
 	return msg, ""
 }
 
+// maxChangelogBodyBytes keeps a changelog of MaxChangelogCommits under
+// Temporal's 2 MB payload limit.
+const maxChangelogBodyBytes = 2048
+
+func capChangelogBody(body string) string {
+	if len(body) <= maxChangelogBodyBytes {
+		return body
+	}
+	return strings.ToValidUTF8(body[:maxChangelogBodyBytes], "") + "..."
+}
+
 // commitToDetails converts a go-git commit object to a CommitDetails struct
-// for use in ComputeChangelog. Body is intentionally left empty to match the
-// shell backend's ComputeChangelog, which uses git log --format=%s (subject only).
+// for use in ComputeChangelog.
 func commitToDetails(c *object.Commit) CommitDetails {
-	subject, _ := splitMessage(c.Message)
+	subject, body := splitMessage(c.Message)
 	return CommitDetails{
 		Sha:         c.Hash.String(),
 		Message:     subject,
+		Body:        capChangelogBody(body),
 		AuthorName:  c.Author.Name,
 		AuthorEmail: c.Author.Email,
 		CommitDate:  c.Author.When.Format("2006-01-02T15:04:05-07:00"),

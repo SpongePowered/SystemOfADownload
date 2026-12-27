@@ -80,6 +80,14 @@ func TestFeature_Behavior(t *testing.T) {
 - **Parallel execution**: Mark tests as parallel with `t.Parallel()` for faster test runs
 - **Clear test names**: Use descriptive names that explain the scenario being tested
 
+### Integration Tests
+
+Tests named `TestIntegration_*` and `TestChangelogAlignment*` need a real PostgreSQL. By default one container per test binary is started with testcontainers (requires Docker). To use an already-running server instead, set `SOAD_TEST_DATABASE_URL` to a URL whose user may create databases, for example `postgres://postgres@localhost:5432/postgres?sslmode=disable`. Either way each test gets its own database through `testutil.NewPool`, which drops it when the test ends. `go test -short` skips these tests.
+
+`TestChangelogAlignment*` (`internal/workflow/changelog_alignment_integration_test.go`) runs the changelog workflows end to end against fixture git repositories on both git backends. Extend its tables whenever the predecessor lookup, enrichment or changelog computation changes. Its activity deadlines count real time, so on a busy machine run it with `-parallel 2`. A case that misses a deadline fails with "machine too slow" and a case that stops making progress fails on its own; neither says anything about alignment, so rerun before reading a diff.
+
+`TestIntegration_Migrations` (`internal/repository/migrations_integration_test.go`) applies every file in `db/migrations` up, down and up again and compares the result with `db/schema.sql`. A schema change needs both a migration and the matching `schema.sql` edit, or this test fails.
+
 ### Mocking
 
 - **Prefer mockery-generated mocks**: Use mockery to generate mocks from interfaces

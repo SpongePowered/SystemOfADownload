@@ -29,9 +29,11 @@ type Reads interface {
 	GetArtifactVersion(ctx context.Context, arg db.GetArtifactVersionParams) (db.ArtifactVersion, error)
 	GetArtifactVersionByID(ctx context.Context, id int64) (db.ArtifactVersion, error)
 	GetArtifactVersionSchema(ctx context.Context, arg db.GetArtifactVersionSchemaParams) ([]byte, error)
+	GetCommitBodyByAssetURL(ctx context.Context, downloadUrl string) ([]byte, error)
+	GetGitHubIssueCacheBatch(ctx context.Context, refKeys []string) ([]db.GithubIssueCache, error)
 	GetGitHubUserCacheBatch(ctx context.Context, authorEmails []string) ([]db.GithubUserCache, error)
 	GetGroup(ctx context.Context, mavenID string) (db.Group, error)
-	GetPreviousVersion(ctx context.Context, arg db.GetPreviousVersionParams) (db.ArtifactVersion, error)
+	GetPreviousVersion(ctx context.Context, id int64) (db.ArtifactVersion, error)
 	GroupExistsByMavenID(ctx context.Context, lower string) (bool, error)
 	IsVersionEnriched(ctx context.Context, id int64) (bool, error)
 	ListArtifactVersionAssets(ctx context.Context, artifactVersionID int64) ([]db.ArtifactVersionedAsset, error)
@@ -51,6 +53,7 @@ type Reads interface {
 	ListEnrichedVersions(ctx context.Context, arg db.ListEnrichedVersionsParams) ([]db.ArtifactVersion, error)
 	ListVersionsNeedingChangelog(ctx context.Context, arg db.ListVersionsNeedingChangelogParams) ([]db.ArtifactVersion, error)
 	ListVersionsNeedingGitHubAuthorResolution(ctx context.Context, arg db.ListVersionsNeedingGitHubAuthorResolutionParams) ([]int64, error)
+	ListVersionsNeedingIssueResolution(ctx context.Context, arg db.ListVersionsNeedingIssueResolutionParams) ([]int64, error)
 	GetVersionDetail(ctx context.Context, groupID, artifactID, version string) (*VersionDetail, error)
 }
 
@@ -69,6 +72,7 @@ type Writes interface {
 	UpdateArtifactVersionCommitBody(ctx context.Context, arg db.UpdateArtifactVersionCommitBodyParams) error
 	UpdateArtifactVersionOrder(ctx context.Context, arg db.UpdateArtifactVersionOrderParams) error
 	UpdateArtifactVersionSchema(ctx context.Context, arg db.UpdateArtifactVersionSchemaParams) error
+	UpsertGitHubIssueCache(ctx context.Context, arg db.UpsertGitHubIssueCacheParams) (bool, error)
 	UpsertGitHubUserCache(ctx context.Context, arg db.UpsertGitHubUserCacheParams) (db.GithubUserCache, error)
 }
 

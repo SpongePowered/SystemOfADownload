@@ -353,7 +353,7 @@ func (s *Server) fetchRecommendedBuild(
 	}
 
 	mcVersion := tagFilter["minecraft"]
-	build := versionWithAssetsToBuild(&result.Versions[0], platform, mcVersion)
+	build := versionWithAssetsToBuild(&result.Versions[0], platform, mcVersion, s.issueRepos)
 	// Recommended section doesn't show commits
 	build.Commits = nil
 	return &build, nil
@@ -382,12 +382,17 @@ func (s *Server) fetchPaginatedBuilds(
 	mcVersion := tagFilter["minecraft"]
 	builds := make([]BuildDetail, len(result.Versions))
 	for i := range result.Versions {
-		builds[i] = versionWithAssetsToBuild(&result.Versions[i], platform, mcVersion)
+		builds[i] = versionWithAssetsToBuild(&result.Versions[i], platform, mcVersion, s.issueRepos)
 	}
 	return builds, result.Total, nil
 }
 
-func versionWithAssetsToBuild(v *repository.VersionWithAssets, platform *PlatformConfig, mcVersion string) BuildDetail {
+func versionWithAssetsToBuild(
+	v *repository.VersionWithAssets,
+	platform *PlatformConfig,
+	mcVersion string,
+	issueRepos domain.IssueRepoAllowlist,
+) BuildDetail {
 	var assets []assetData
 	for _, a := range v.Assets {
 		assets = append(assets, assetData{
@@ -404,12 +409,14 @@ func versionWithAssetsToBuild(v *repository.VersionWithAssets, platform *Platfor
 		Assets:       matchAssets(assets, platform.ArtifactTypes, mcVersion, platform.LegacyMCPrefixes),
 	}
 
-	build.Commits, build.Submodules, build.Processing = parseCommitBody(v.CommitBody)
+	build.Commits, build.Submodules, build.Processing = parseCommitBody(v.CommitBody, issueRepos)
 
 	return build
 }
 
-func parseCommitBody(raw []byte) ([]CommitEntry, []SubmoduleChangelog, bool) {
+// parseCommitBody turns a stored commit body into template data. issueRepos
+// decides which stored issue references are shown; the zero value shows none.
+func parseCommitBody(raw []byte, issueRepos domain.IssueRepoAllowlist) ([]CommitEntry, []SubmoduleChangelog, bool) {
 	if len(raw) == 0 {
 		return nil, nil, false
 	}
@@ -436,6 +443,7 @@ func parseCommitBody(raw []byte) ([]CommitEntry, []SubmoduleChangelog, bool) {
 			Author:     author,
 			AuthorLink: authorLink,
 			Link:       link,
+			References: issueRepos.Links(info.References),
 		}
 		entry.Body = deduplicateCommitBody(entry.Message, info.Body)
 		entry.HasBody = entry.Body != ""
@@ -451,11 +459,11 @@ func parseCommitBody(raw []byte) ([]CommitEntry, []SubmoduleChangelog, bool) {
 
 	// If there's a changelog with commits, use those.
 	// The head commit's body (from CommitInfo) is applied to the first
-	// changelog entry, since CommitSummary doesn't carry body data.
+	// changelog entry, since older changelogs were stored without bodies.
 	if cl := info.Changelog; cl != nil && len(cl.Commits) > 0 {
 		entries := make([]CommitEntry, 0, len(cl.Commits))
 		for _, cs := range cl.Commits {
-			entry := commitSummaryToEntry(&cs)
+			entry := commitSummaryToEntry(&cs, issueRepos)
 			// Build commit URL from repo + sha if not already set
 			if entry.Link == "" && info.Repository != "" && cs.Sha != "" {
 				entry.Link = domain.CommitURL(info.Repository, cs.Sha)
@@ -470,9 +478,14 @@ func parseCommitBody(raw []byte) ([]CommitEntry, []SubmoduleChangelog, bool) {
 				entries[0].HasBody = true
 			}
 		}
+		// Changelogs stored before bodies were kept only cover the subject, so
+		// show the head commit's own set when the first entry is that commit.
+		if headLinks := issueRepos.Links(info.References); len(headLinks) > 0 && cl.Commits[0].Sha == info.Sha {
+			entries[0].References = headLinks
+		}
 
 		// Extract submodule changelogs
-		submodules := parseSubmoduleChangelogs(cl.SubmoduleChangelogs)
+		submodules := parseSubmoduleChangelogs(cl.SubmoduleChangelogs, issueRepos)
 
 		return entries, submodules, processing
 	}
@@ -492,16 +505,19 @@ func parseCommitBody(raw []byte) ([]CommitEntry, []SubmoduleChangelog, bool) {
 	return []CommitEntry{buildHeadEntry()}, nil, processing
 }
 
-func commitSummaryToEntry(cs *domain.CommitSummary) CommitEntry {
+func commitSummaryToEntry(cs *domain.CommitSummary, issueRepos domain.IssueRepoAllowlist) CommitEntry {
 	author, authorLink := commitAuthorDisplay(cs.Author)
 	entry := CommitEntry{
 		Message:    cs.Message,
 		Author:     author,
 		AuthorLink: authorLink,
 		Link:       cs.URL,
+		References: issueRepos.Links(cs.References),
 	}
-	// CommitSummary doesn't have a separate body field
-	entry.HasBody = false
+	// Empty for changelogs stored before bodies were kept. No deduplication:
+	// git already split the subject off.
+	entry.Body = cs.Body
+	entry.HasBody = cs.Body != ""
 
 	if cs.CommitDate != "" {
 		if t, err := time.Parse(time.RFC3339, cs.CommitDate); err == nil {
@@ -525,7 +541,7 @@ func commitAuthorDisplay(author *domain.CommitAuthor) (name, link string) {
 
 // parseSubmoduleChangelogs converts the map of repo URL -> Changelog into
 // a sorted slice of SubmoduleChangelog with short names and commit entries.
-func parseSubmoduleChangelogs(subs map[string]*domain.Changelog) []SubmoduleChangelog {
+func parseSubmoduleChangelogs(subs map[string]*domain.Changelog, issueRepos domain.IssueRepoAllowlist) []SubmoduleChangelog {
 	if len(subs) == 0 {
 		return nil
 	}
@@ -538,7 +554,7 @@ func parseSubmoduleChangelogs(subs map[string]*domain.Changelog) []SubmoduleChan
 
 		entries := make([]CommitEntry, 0, len(cl.Commits))
 		for _, cs := range cl.Commits {
-			entry := commitSummaryToEntry(&cs)
+			entry := commitSummaryToEntry(&cs, issueRepos)
 			if entry.Link == "" && cs.Sha != "" {
 				entry.Link = domain.CommitURL(repoURL, cs.Sha)
 			}

@@ -43,6 +43,7 @@ VersionSyncWorkflow ────────────────────
                 ├── GetPreviousVersionCommit (DB)                     |
                 ├── [wait for N-1 enrichment if needed]               |
                 ├── ComputeChangelog       (local: git log)           |
+                ├── ResolveSubmodules x 2  (local: pointers at N-1, N)|
                 ├── [per submodule with changed pointer]              |
                 │    └── ComputeChangelog  (local: submodule log)     |
                 └── StoreChangelog         (DB)                       |
@@ -60,9 +61,29 @@ GitHubAuthorResolutionWorkflow (singleton schedule, every 2m)
  │    ├── query the GitHub commit API when needed
  │    └── lock and merge artifact_versions.commit_body (JSONB)
  └── ContinueAsNew with the next keyset cursor
+      (also past a page that failed every attempt, unless it was rate limited)
 ```
 
 Keeping this workflow separate means Sonatype ingestion and git enrichment remain pure database/local-git operations. A GitHub outage or rate limit delays username resolution without delaying version ingestion, and unresolved historical rows are retried by later scheduled runs.
+
+Issue reference resolution is a second, equally independent workflow of the same shape:
+
+```
+GitHubIssueReferenceWorkflow (singleton schedule, every 2m)
+ ├── FetchVersionsNeedingIssueResolution (DB: newest 50 IDs, marker missing or stale;
+ │                                        empty while no token or allowlist "none")
+ ├── ResolveIssueReferencesBatch (heartbeat-enabled, one version at a time)
+ │    ├── find #N / Repo#N / Owner/Repo#N / GitHub issue URLs in commit text
+ │    ├── canonicalise renamed repositories, drop anything not allowlisted
+ │    ├── confirm each referenced repository is public (guard, 10m memo)
+ │    ├── read/write the persistent github_issue_cache
+ │    ├── query the GitHub issues API for uncached keys
+ │    └── lock and merge artifact_versions.commit_body (JSONB)
+ └── ContinueAsNew with the next keyset cursor
+      (also past a page that failed every attempt, unless it was rate limited)
+```
+
+It shares the GitHub token and the `artifact_versions` row lock with author resolution, and nothing else: its own marker, schedule and cache. Either workflow can be paused, fail or be absent without affecting the other.
 
 ## Worker Deployment Versioning
 
@@ -71,7 +92,8 @@ The worker uses Temporal's [Worker Deployment Versioning](https://docs.temporal.
 **Configuration (env vars):**
 - `BUILD_ID` (required) — image tag or version identifier, set by the deployment pipeline. The worker will refuse to start if this is empty.
 - `POD_NAME` (optional) — Kubernetes pod name, used as the Temporal client `Identity` for traceability in the Temporal UI.
-- `GITHUB_TOKEN` (optional) — authenticates commit-author lookups for higher API limits and private repositories. Public GitHub repositories are queried without authentication when unset.
+- `GITHUB_TOKEN` (optional) — authenticates commit-author lookups for higher API limits and private repositories. Public GitHub repositories are queried without authentication when unset. Issue reference resolution does nothing without it.
+- `ISSUE_REFERENCE_REPOS` (optional, also read by the server and the frontend) — comma-separated `owner/repo` list of repositories whose issues may be looked up and shown. Unset or empty uses the built-in default; `none` switches the feature off. See [GitHub Issue Reference Resolution](#github-issue-reference-resolution).
 
 **Worker registration:**
 ```go
@@ -88,6 +110,29 @@ worker.Options{
 ```
 
 `AutoUpgrade` means in-flight workflows automatically move to the new build after `set-current-version` promotes it — no manual pinning needed.
+
+A moved workflow replays its history on the new build, and the replay must issue the same commands the history records. A change to what a workflow schedules (an activity, a timer, a child workflow or that child's workflow ID) therefore has to sit behind `workflow.GetVersion`, or runs that are in flight during the deploy fail their workflow tasks with a non-determinism error until they time out. `VersionSyncWorkflow` has one such gate, `readable-child-ids`: a run that started its children before the IDs in [Reading the Temporal UI](#reading-the-temporal-ui) existed keeps the old ones. No scheduled sync run outlives its 30 minute execution timeout, so the old branch can be deleted (keeping the `GetVersion` call) in a release that goes out at least 30 minutes after this one. Rolling back to a build without the gate has the mirror problem: a run started on the newer build cannot replay on the older one, so pause the two sync schedules of each artifact and let open runs finish before rolling back.
+
+### Replay safety
+
+Every change to workflow code must keep the histories of the release in production replaying. Anything that changes the commands a run issues for a history it already has (an activity, local activity, timer, child workflow, child workflow ID, signal, or their order) goes behind `workflow.GetVersion(ctx, "<change-id>", workflow.DefaultVersion, 1)`, with the old code kept unchanged in the `DefaultVersion` branch. A decision taken only after an activity result arrives (such as continuing as new instead of failing) needs no gate: a run that has not reached it takes the new code.
+
+`TestReplayHistories` (`internal/workflow/replay_test.go`) replays the histories under `internal/workflow/testdata/replay/<release>/` against the current code, whole and cut at the events listed for each, and fails on a non-determinism error. To add a history:
+
+1. Run the workflow on the release to protect, on a throwaway dev server (`temporal server start-dev --port 7255 --search-attribute VersionSyncSource=Keyword --search-attribute ArtifactCoordinate=Keyword`) with fixture repositories, or take one from a real environment.
+2. Export it: `temporal workflow show -w <workflow-id> -r <run-id> -o json > internal/workflow/testdata/replay/<release>/<name>.json`. Check it holds no local paths, host names or secrets.
+3. Add a row to `replayHistories` with the original workflow ID (child workflow IDs derive from it) and the event IDs where an in-flight run is likely to wait, such as an activity being scheduled.
+
+The replayer does not compare activity inputs. A task scheduled by the old release runs on the new worker with the old input, so an activity whose input shape changes must still accept the old one until no such task can exist.
+
+Change IDs in use:
+
+| Change ID | Workflow | Old branch can be deleted |
+|-----------|----------|---------------------------|
+| `readable-child-ids` | `VersionSyncWorkflow` | 30 minutes (the execution timeout) after the release that added it is current |
+| `submodule-pointers-from-git` | `ChangelogVersionWorkflow` | once no `ChangelogVersionWorkflow` started before the release that added it is open; scheduled ones die with their `VersionSyncWorkflow` root within 30 minutes. Check with `temporal workflow list --query 'WorkflowType="ChangelogVersionWorkflow" AND ExecutionStatus="Running" AND StartTime < "<release time>"'` |
+
+To delete an old branch, keep the `GetVersion` call with its minimum raised to 1, and drop the histories that took the deleted branch (they would now fail by design).
 
 **Promotion flow:** After deployment, an ArgoCD PostSync Job promotes the new build:
 ```
@@ -196,7 +241,7 @@ Each artifact can have a `version_schema` stored as JSONB that defines how its v
 
 **Variant ordering:** When comparing versions from different variants (e.g., a beta-era version vs a current-format version with the same Minecraft version), the variant's position in the list acts as a tiebreaker. Variants should be listed newest-first — earlier variants sort as newer.
 
-**Schema management:** The version schema is managed via `PUT /groups/{groupID}/artifacts/{artifactID}/schema`. Updating the schema triggers a `VersionOrderingWorkflow` with `TERMINATE_EXISTING` conflict policy — any in-flight ordering with stale schema is cancelled and restarted.
+**Schema management:** The version schema is managed via `PUT /groups/{groupID}/artifacts/{artifactID}/schema`. Updating the schema triggers a `VersionOrderingWorkflow` with workflow ID `version-ordering/{groupID}:{artifactID}` and `TERMINATE_EXISTING` conflict policy — any in-flight ordering with stale schema is cancelled and restarted.
 
 ## Periodic Version Sync (Temporal Schedules)
 
@@ -215,7 +260,7 @@ When an artifact is registered, **two** Temporal Schedules are created to period
 
 **Workflow execution timeout:** 30 minutes on both schedules. Bounds a wedged parent.
 
-**Concurrency model:** each schedule auto-generates unique workflow IDs per fire (schedule ID + timestamp). Cross-schedule concurrent runs are possible but rare (jitter windows of 15s and 10m). Idempotency against concurrent runs relies on:
+**Concurrency model:** each fire is its own workflow execution: the schedule's action carries a workflow ID (`version-sync-fast/{groupID}:{artifactID}` or `version-sync-full/...`) and Temporal appends the scheduled time. See [Reading the Temporal UI](#reading-the-temporal-ui). Cross-schedule concurrent runs are possible but rare (jitter windows of 15s and 10m). Idempotency against concurrent runs relies on:
 - `UNIQUE(artifact_id, version)` in the `artifact_versions` table
 - The pre-insert "already stored" filter inside `StoreNewVersions`
 - The metadata path's probe gate (ensures we don't race REST discovery to create a ghost row)
@@ -231,6 +276,7 @@ The server ensures one global Temporal Schedule exists:
 | Setting | Value |
 |---------|-------|
 | Schedule ID | `github-author-resolution` |
+| Workflow ID | `github-author-resolution-{scheduled time}` |
 | Interval | 2 minutes (±15s jitter) |
 | Overlap policy | `SKIP` |
 | Workflow execution timeout | 2 hours |
@@ -239,7 +285,7 @@ The server ensures one global Temporal Schedule exists:
 
 The execution timeout bounds an entire `ContinueAsNew` chain, not a single page, so a wedged backfill is abandoned and restarted from the newest page instead of running forever behind a `SKIP` that would hide every later tick.
 
-The schedule is created running, so the backfill starts as soon as the deployment (with migration `000006_github_author_resolution` applied) rolls out. `GITHUB_TOKEN` should be configured on the worker first: public repositories can be queried without a token, but unauthenticated requests are limited to 60/hour and the worker logs a startup warning when the token is missing. Schedule creation failures at server startup are logged, not fatal, and creation never updates an existing schedule — spec changes in code require deleting and recreating it.
+The schedule is created running, so the backfill starts as soon as the deployment (with migrations `000006_github_author_resolution` and `000007`–`000009` `author_resolution_monotonic_index_*` applied) rolls out. `GITHUB_TOKEN` should be configured on the worker first: public repositories can be queried without a token, but unauthenticated requests are limited to 60/hour and the worker logs a startup warning when the token is missing. Schedule creation failures at server startup are logged, not fatal, and creation never updates an existing schedule — spec changes in code require deleting and recreating it. The one thing the server does bring up to date on an existing schedule is the workflow ID its runs are started under (see [Existing schedules](#existing-schedules)).
 
 Pause the schedule without losing progress:
 
@@ -266,13 +312,146 @@ The marker is an `authorResolution` object rather than a bare timestamp:
 { "at": "2026-07-27T01:00:00Z", "unresolved": 3, "schema": 1 }
 ```
 
-`unresolved` counts author entries with no associated GitHub account. `schema` is the version of the resolution logic that produced the result, so the keyset query selects versions whose marker is **missing or stale**. Raising `domain.AuthorResolutionSchema` therefore re-resolves the entire history on the next unpaused run. Because a partial index predicate cannot be parameterised, the schema version is a literal in both `db/query.sql` and `idx_versions_github_authors_unresolved`; bumping it requires a migration that replaces that index, or the keyset scan silently stops being indexed.
+`unresolved` counts author entries with no associated GitHub account. `schema` is the version of the resolution logic that produced the result, so the keyset query selects versions whose marker is **missing or stale**. Raising `domain.AuthorResolutionSchema` therefore re-resolves the entire history on the next unpaused run. Because a partial index predicate cannot be parameterised, the schema version is a literal in both `db/query.sql` and `idx_versions_github_authors_unresolved`; bumping it requires migrations that replace that index (see [Index Migrations](#index-migrations)), or the keyset scan silently stops being indexed.
+
+"Stale" is monotonic on both sides: the SQL predicate is `COALESCE((commit_body->'authorResolution'->>'schema')::int, 0) < N` and the Go check treats `schema >= N` as current (migrations `000007`–`000009`, `author_resolution_monotonic_index_*`). A row stamped by a newer build is therefore current for an older one too, so rolling back past a schema bump, or running both builds during a rollout, does not make every tick rescan rows that the older build then skips. The cast means `schema` must stay a JSON integer: a non-integer value on an enriched row makes that row's write fail.
 
 The resolution activity records the next version index in a Temporal heartbeat, so an activity retry resumes within the page rather than repeating completed versions. Every GitHub result is written to the shared cache as soon as it is known, which means a resumed attempt re-reads earlier answers from the cache instead of paying for them twice.
 
-Transient failures (database or GitHub errors) fail the activity so Temporal retries it, up to five attempts with a 10 minute start-to-close budget per attempt and no schedule-to-close cap — a rate-limited attempt may wait out the reset (up to ~an hour) before retrying, with the chain's 2 hour execution timeout as the backstop. If retries are exhausted the run fails and the next scheduled tick starts a fresh chain; no marker is stamped, so nothing is lost. Versions that can never resolve (row deleted, or a `commit_body` that no longer parses) are logged and skipped, so a single bad row cannot stall the backfill. GitHub rate-limit responses use `Retry-After` (secondary/abuse limits) or `X-RateLimit-Reset` (primary limit) to set Temporal's next retry delay.
+Transient failures (database or GitHub errors) fail the activity so Temporal retries it, up to five attempts with a 10 minute start-to-close budget per attempt and no schedule-to-close cap — a rate-limited attempt may wait out the reset (up to ~an hour) before retrying, with the chain's 2 hour execution timeout as the backstop. What happens when retries are exhausted depends on the cause:
+
+- **Rate limit** (ApplicationError type `GithubRateLimit`): the run fails and the chain ends. Older pages would hit the same limit, so the next scheduled tick starts a fresh chain instead.
+- **Cancellation**: the run ends cancelled.
+- **Anything else**: the workflow logs `skipping GitHub author page after final failure` with the page's newest and oldest version IDs, then continues as new past that page. Every chain restarts from the newest unresolved version, so failing here would put all older versions behind one page that fails the same way on every tick. During a full GitHub or database outage a chain can skip many pages this way before it ends; it does no harm, and the following chains pick those versions up again.
+
+In every case no marker is stamped on the failed page, so nothing is lost and a later chain retries it. Versions that can never resolve (row deleted, or a `commit_body` that no longer parses) are logged and skipped, so a single bad row cannot stall the backfill. GitHub rate-limit responses use `Retry-After` (secondary/abuse limits) or `X-RateLimit-Reset` (primary limit) to set Temporal's next retry delay.
 
 The activity returns counts only — versions stamped, authors resolved, authors unresolved — so commit bodies never enter workflow history.
+
+## GitHub Issue Reference Resolution
+
+`GitHubIssueReferenceWorkflow` finds issue and pull request references in stored commit messages, resolves each to the issue it meant when the commit was written, and stores the result beside the commit. The downloads page shows them as chips after the commit message, with the issue title as a tooltip; the HTTP API returns them as `references` on each commit.
+
+Commit `message` and `body` are never rewritten. The workflow only adds a `references` array to each commit and an `issueResolution` marker to the version.
+
+| Setting | Value |
+|---------|-------|
+| Schedule ID | `github-issue-reference-resolution` |
+| Workflow ID | `github-issue-reference-resolution-{scheduled time}` |
+| Interval | 2 minutes (±15s jitter) |
+| Overlap policy | `SKIP` |
+| Workflow execution timeout | 2 hours, for the whole `ContinueAsNew` chain |
+| Task queue | `version-sync` |
+| Initial state | Running; does nothing until `GITHUB_TOKEN` is set on the worker |
+
+A version is eligible as soon as enrichment stamps `enrichedAt`, and again whenever `StoreChangelog` recomputes its changelog (which clears both the author and the issue marker). There is no signal or child-workflow coupling to enrichment or to author resolution.
+
+### What counts as a reference
+
+- Shorthand: `#N`, `Repo#N`, `Owner/Repo#N`, with `N` from 1 to 99999.
+- Full URLs: `https://github.com/{owner}/{repo}/issues/{N}` and `.../pull/{N}`. The host must be exactly `github.com`.
+- Scanned text: the head commit's message and body, submodule head messages, and every changelog commit message, including nested submodule changelogs.
+- At most 50 distinct references per commit and 500 per version; extras stay plain text.
+
+A bare `#N` belongs to the repository the commit lives in. `Repo#N` borrows that repository's owner.
+
+### Renamed repositories
+
+SpongePowered renamed repositories, so the same written name means different repositories in different years. Names **written in commit text** are resolved by the commit's author date:
+
+| Written | Commit date | Resolves to |
+|---------|-------------|-------------|
+| `SpongePowered/SpongeCommon` | any | `SpongePowered/Sponge` |
+| `SpongePowered/Sponge` | before 2016-01-01 | `SpongePowered/SpongeForge` |
+| `SpongePowered/Sponge` | 2020-12-01 or later | `SpongePowered/Sponge` |
+| `SpongePowered/Sponge` | in between, or no date | not resolved |
+
+The date rules never apply to the repository a commit **lives in**. That value comes from the artifact's registered repositories or the recorded submodule URL, so it is an identity, not something someone typed. Only the `SpongeCommon → Sponge` row applies to it, which is what makes bare `#N` in legacy `SpongeCommon.git` submodule commits resolvable.
+
+A reference is dropped when the issue was created more than 14 days after the commit: an issue cannot be referenced before it exists. This catches a bare `#N` that meant a sibling repository whose number was simply not taken yet in this one. The activity reports how many it dropped (`droppedByDate`). A bare `#N` that meant another repository, where this repository's #N already existed, cannot be detected and resolves to the wrong issue.
+
+### Repository allowlist
+
+`ISSUE_REFERENCE_REPOS` is read by the worker, the server and the frontend.
+
+| Value | Meaning |
+|-------|---------|
+| unset or empty | the default list: `SpongePowered/Sponge`, `SpongeForge`, `SpongeVanilla`, `SpongeAPI`, `Mixin`, and `MinecraftForge/MinecraftForge` |
+| `none` | nothing is looked up and nothing is shown |
+| `owner/repo,owner/repo,...` | exactly those repositories (at most 32, matched case-insensitively) |
+| malformed | logged as an error and treated as `none`; the binary still starts |
+
+Each binary logs its effective list at startup (`issue reference repositories`). The worker's copy decides what is looked up; the server's and frontend's copies decide what is shown, and each drops any stored reference to a repository it does not list. Set all three from one IaC value.
+
+**Public-only guard.** Before the worker uses a listed repository for a version, it asks `GET /repos/{owner}/{repo}` and proceeds only when GitHub reports `private: false` under exactly that name. The answer is reused for 10 minutes. A repository that fails is neither looked up, read from the cache nor stored, and a warning is logged. This keeps a token that can read private repositories from publishing their issue titles when a private repository is listed by mistake. The guard does not reach references already stored; see the runbook below.
+
+Titles are shown for every listed repository, including ones SpongePowered does not moderate.
+
+### Cache
+
+`github_issue_cache` holds one row per issue, keyed by lowercase `owner/repo#number`.
+
+- **Hits never expire.** A title is a snapshot taken at resolution; a later edit on GitHub does not propagate, and a re-merge costs no API calls.
+- A 404/410 is remembered for 30 days. A redirect (transferred issue), a 403 that is not a rate limit, or an undecodable response is remembered for 1 day.
+- `suppressed = true` is a takedown: the key merges as a miss. Rows are never deleted for a takedown, and a later lookup of the same issue leaves the flag alone.
+- Titles are sanitised before they are stored: control and format characters (including bidirectional overrides) removed, whitespace collapsed, capped at 200 characters.
+
+Redirects are never followed, so a lookup cannot leave the repository it named. A transferred issue is therefore not linked.
+
+### Failure handling
+
+| Condition | Outcome |
+|-----------|---------|
+| Issue missing, moved, or otherwise unusable | Cached as a miss; the version is still stamped |
+| Transport error, 5xx, bad credentials | Activity fails and is retried (5 attempts). After the last attempt the workflow logs it and continues past the page; those versions keep no marker and are retried by the next chain |
+| Rate limited, or fewer than 500 requests left in the hour | Activity fails with `GithubRateLimit` and a retry delay until the reset. After the last attempt the chain ends; the next tick resumes from the cache |
+| `GITHUB_TOKEN` unset, or allowlist `none` | The fetch activity returns an empty page; versions stay unstamped |
+| Version deleted, or `commit_body` no longer parses | Logged and skipped |
+| `commit_body` changed between the lookups and the row lock | Marker left off; the next tick retries |
+
+The 500-request floor leaves budget for author resolution, which shares the token. Activities exchange version IDs and counts only; errors from the GitHub client carry a status code and request id, never a response body.
+
+### Marker and index
+
+```json
+{ "at": "2026-11-17T01:00:00Z", "schema": 1, "references": 7 }
+```
+
+`schema` is the version of the resolution logic. Raising `domain.IssueResolutionSchema` re-merges the whole history from the cache on the next run; it needs migrations replacing `idx_versions_issue_refs_unresolved` (see [Index Migrations](#index-migrations)), because the literal is duplicated in the index and in `ListVersionsNeedingIssueResolution` (guarded by `TestIssueResolutionSchemaMatchesSQL`).
+
+### Operations
+
+**Rollout order:** migrations `000010` and `000011` → worker (promoted as the current build) → server (creates the schedule) → frontend. A scheduled run that starts before the new worker build is promoted waits on a build without this workflow and, with `SKIP`, hides later ticks until promotion or the 2 hour timeout.
+
+**Kill switch:** set `ISSUE_REFERENCE_REPOS=none` on the frontend and server. Pausing the schedule does not hide anything: stored references keep rendering.
+
+**Take down one title:**
+
+1. If urgent, set `ISSUE_REFERENCE_REPOS=none` on the frontend and server and confirm it in their startup logs.
+2. Pause the schedule and wait for the running chain to finish, so no merge holding the old title in memory writes it back.
+3. `UPDATE github_issue_cache SET suppressed = true WHERE ref_key = lower('<owner/repo#n>');`
+4. `UPDATE artifact_versions SET commit_body = commit_body - 'issueResolution' WHERE commit_body ? 'issueResolution';`
+5. Unpause, wait for the chain to drain, verify, and put `ISSUE_REFERENCE_REPOS` back.
+
+Step 4 clears every marker (a few thousand row rewrites, well under a second) instead of trying to select the affected versions; the re-merge reads hits from the cache and makes no API calls for them. Copies already fetched through the public API cannot be recalled.
+
+**A listed repository went private:**
+
+1. Remove it from `ISSUE_REFERENCE_REPOS` on the frontend and server. Its chips stop rendering.
+2. Remove it on the worker; pause the schedule and wait for the running chain.
+3. `UPDATE github_issue_cache SET suppressed = true WHERE starts_with(ref_key, lower('<owner/repo>#'));`
+4. Clear the markers (step 4 above), unpause, and let the chain drain. The re-merge drops the stored references.
+
+**Change the allowlist:** roll the new value to all three binaries and check each startup log line. After adding a repository, clear the markers to pick up references that were rejected before. After removing one, roll the frontend and server first, then the worker, then clear the markers so a later configuration regression cannot bring the chips back.
+
+**Pause without losing progress:**
+
+```bash
+temporal schedule pause \
+  --schedule-id github-issue-reference-resolution \
+  --namespace <namespace> \
+  --address <host>
+```
 
 ## On-Demand Sync Trigger
 
@@ -288,7 +467,7 @@ The `POST /groups/{groupID}/artifacts/{artifactID}/sync` endpoint triggers a sch
 - `404` — no schedule found (artifact may not be registered)
 - `500` — Temporal unreachable or internal error
 
-**How it works:** The endpoint calls `ScheduleHandle.Trigger()` on the existing schedule. The schedule's `BUFFER_ONE` overlap policy means rapid repeated triggers are safe — at most one extra run is queued.
+**How it works:** The endpoint calls `ScheduleHandle.Trigger()` on the existing schedule. The schedule's `BUFFER_ONE` overlap policy means rapid repeated triggers are safe — at most one extra run is queued. A triggered run is named like a scheduled one, with the time of the trigger: `version-sync-fast/{groupID}:{artifactID}-{time}`.
 
 ### Reusable GitHub Action
 
@@ -319,14 +498,71 @@ jobs:
 | Fast schedule (2m) | VersionSyncWorkflow | `BUFFER_ONE` | Queue one run if current sync still running |
 | Full schedule (1h) | VersionSyncWorkflow | `SKIP` | Drop the tick if a previous full run is still going |
 | GitHub author schedule (2m) | GitHubAuthorResolutionWorkflow | `SKIP` | Drop the tick while the singleton backfill/resolution chain is still running |
+| GitHub issue reference schedule (2m) | GitHubIssueReferenceWorkflow | `SKIP` | Drop the tick while the singleton backfill/resolution chain is still running |
 | `POST .../sync` | VersionSyncWorkflow | — | Fires target schedule (default: fast; `?source=search` for full) |
 | `PutArtifactSchema` | VersionOrderingWorkflow | `TERMINATE_EXISTING` | Cancel stale run, restart with new schema |
 
 The `PutArtifactSchema` trigger uses `ALLOW_DUPLICATE` reuse policy so workflows can be re-run after completion.
 
+## Reading the Temporal UI
+
+A workflow ID says what the run is. A top-level run is named after what started it, and every child adds one `/segment` to its parent's ID, so a whole run shares one prefix.
+
+| Started by | Workflow | Workflow ID |
+|------------|----------|-------------|
+| Schedule `version-sync-fast-{g}-{a}` | VersionSyncWorkflow | `version-sync-fast/{g}:{a}-{time}` |
+| Schedule `version-sync-full-{g}-{a}` | VersionSyncWorkflow | `version-sync-full/{g}:{a}-{time}` |
+| Schedule `github-author-resolution` | GitHubAuthorResolutionWorkflow | `github-author-resolution-{time}` |
+| Schedule `github-issue-reference-resolution` | GitHubIssueReferenceWorkflow | `github-issue-reference-resolution-{time}` |
+| `PutArtifactSchema` | VersionOrderingWorkflow | `version-ordering/{g}:{a}` |
+
+`{g}:{a}` is the artifact coordinate, the same value as the `ArtifactCoordinate` search attribute. `{time}` is added by Temporal, not by this code: the UTC time the action was due, to the second, such as `2026-12-18T19:00:00Z`. For a scheduled tick that is the time on the schedule's grid, before jitter. For `POST .../sync` or a trigger from the UI it is the time of the trigger. A `ContinueAsNew` chain keeps its workflow ID, so every page of one GitHub backfill is a run of the same ID.
+
+The children of one sync run:
+
+```
+version-sync-fast/org.spongepowered:spongevanilla-2026-12-18T19:00:00Z    VersionSyncWorkflow
+ ├── …/ca2d93450786/batch-index                                           VersionBatchIndexWorkflow
+ │    └── …/version-index-1.21.4-14.0.0-RC1234                            VersionIndexWorkflow
+ ├── …/ca2d93450786/ordering                                              VersionOrderingWorkflow
+ └── …/ca2d93450786/commit-enrichment                                     CommitEnrichmentWorkflow
+      ├── …/enrichment-batch                                              EnrichmentBatchWorkflow
+      │    └── …/enrich-1.21.4-14.0.0-RC1234                              EnrichVersionWorkflow
+      └── …/changelog-batch                                               ChangelogBatchWorkflow
+           └── …/changelog-1.21.4-14.0.0-RC1234                           ChangelogVersionWorkflow
+```
+
+Each `…` stands for the full ID of the line's parent, so the last line in full is `version-sync-fast/org.spongepowered:spongevanilla-2026-12-18T19:00:00Z/ca2d93450786/commit-enrichment/changelog-batch/changelog-1.21.4-14.0.0-RC1234`.
+
+`ca2d93450786` is the last group of the sync run's run ID. It is there because a workflow ID alone does not identify a run: Temporal starts a manual trigger with `ALLOW_DUPLICATE`, so two triggers of one schedule in the same second, or a backfill, give a second run the workflow ID of a closed one. The per-version children are abandoned when their batch closes and are retried up to three times, so they can still be open when that second run starts. Without the segment the second run would ask for a child ID that is still in use, and a batch whose child fails to start waits for it until the sync run times out. A `ForceChangelog` run, which an operator starts by hand under an ID of their choosing, has a single child `{workflow ID}/changelog-batch`; give each such run its own workflow ID.
+
+To find things in the UI or with `temporal workflow list --query`:
+
+- Everything one sync run did: `WorkflowId STARTS_WITH "version-sync-fast/org.spongepowered:spongevanilla-2026-12-18T19:00:00Z"`.
+- Every fast sync of one artifact: `WorkflowId STARTS_WITH "version-sync-fast/org.spongepowered:spongevanilla-"`. `ArtifactCoordinate = "org.spongepowered:spongevanilla"` finds both the fast and the full runs, without their children.
+- What a failed child belonged to: read its ID from the left.
+
+### Existing schedules
+
+`ScheduleClient.Create` never updates, so a schedule created by an older build would keep starting runs under the ID it was created with (a random UUID, before these names). At every start the server therefore calls `EnsureSchedule` for the two singleton schedules and, in the background, for the fast and full schedule of every registered artifact:
+
+- schedule missing: it is created from the options in code;
+- the action's workflow ID differs: only that ID is updated, logged as `updating schedule action workflow ID` with the old and new value;
+- the ID already matches: nothing is sent.
+
+Spec, overlap policy, pause state and note of an existing schedule are sent back as read, so an operator's edits survive; changing those in code still means deleting and recreating the schedule. Runs that are open when a schedule is updated keep their ID, and the next fire uses the new one. The per-artifact pass ends with one `version sync schedules reconciled` log line carrying `checked`, `changed` and `failed` counts.
+
+### Changing an ID
+
+- **Schedule IDs** are looked up by `POST .../sync` and by operators. Renaming one means deleting the schedule and creating a new one.
+- **Action workflow IDs** (the first table) are options in `internal/httpapi/handler.go`; `EnsureSchedule` applies a change at the next server start.
+- **Child workflow IDs** are recorded in workflow history. Changing one needs a `workflow.GetVersion` branch (see [Worker Deployment Versioning](#worker-deployment-versioning)) and an update to `TestVersionSyncWorkflowChildIDs`.
+
 ## Migrating Legacy Schedules
 
 Namespaces that predate the dual-schedule rollout still have a single `version-sync-{g}-{a}` schedule per artifact. Convert each artifact with the temporal CLI: create the fast + full pair first, then delete the legacy schedule (same create-before-delete ordering the code uses, so at every moment the artifact has at least one schedule firing).
+
+A server build that has `EnsureVersionSyncSchedules` creates a missing fast + full pair for every registered artifact when it starts, so on such a build only step 3 is left.
 
 Substitute the correct `<group>`, `<artifact>`, `<namespace>`, and `<host>` values and run per artifact:
 
@@ -334,6 +570,7 @@ Substitute the correct `<group>`, `<artifact>`, `<namespace>`, and `<host>` valu
 # 1. Fast: 2m metadata
 temporal schedule create \
   --schedule-id "version-sync-fast-<group>-<artifact>" \
+  --workflow-id "version-sync-fast/<group>:<artifact>" \
   --workflow-type VersionSyncWorkflow \
   --task-queue version-sync \
   --interval 2m --jitter 15s \
@@ -345,6 +582,7 @@ temporal schedule create \
 # 2. Full: 1h search
 temporal schedule create \
   --schedule-id "version-sync-full-<group>-<artifact>" \
+  --workflow-id "version-sync-full/<group>:<artifact>" \
   --workflow-type VersionSyncWorkflow \
   --task-queue version-sync \
   --interval 1h --jitter 10m \
@@ -393,11 +631,17 @@ Enriches version commit records with full git details (message, author, date, su
 
 1. **Enrichment phase** (parallel): For each version with a commit SHA but no enrichment, clones the git repo (bare, cached on the worker), resolves full commit details via `git show`, and resolves submodule SHAs from `.gitmodules`. Different versions can be enriched in parallel.
 
-2. **Changelog phase** (sequential): For each version in ascending sort order, computes `git log prevSHA..curSHA` for the main repo and each submodule where the pointer changed. Sequential processing guarantees N-1 is enriched before N computes its changelog.
+2. **Changelog phase** (sequential): For each version in ascending sort order, computes `git log prevSHA..curSHA` for the main repo and each submodule where the pointer changed. Each changelog commit is stored with its subject and body; changelogs computed before bodies were kept gain them on a `ForceChangelog` sync. Sequential processing guarantees N-1 is enriched before N computes its changelog.
 
 **Worker-local git cache:** Git repos are stored as bare clones under `$GIT_CACHE_DIR` (default `/var/cache/soad/git`). A per-repo mutex prevents concurrent git operations on the same directory. `MaxConcurrentLocalActivityExecutionSize: 4` caps total simultaneous git operations.
 
 **Repo transitions:** When consecutive versions use different repositories (e.g., SpongeForge repo for <=1.12, Sponge repo for >=1.16), the main-repo changelog is skipped since there's no common git history. Submodule changelogs may still be computed if both versions share a common submodule.
+
+**Predecessor lookup:** The predecessor of a version is the build of the same artifact with the next-lower `sort_order` (> 0) that has a commit SHA and is not marked `error_commit_not_found`. `GetPreviousVersionCommit` takes the version ID and resolves the predecessor from the version's `sort_order` at the time of the call, in one SQL statement. The `SortOrder` carried in the batch and child workflow inputs is a snapshot from when the batch was built and is never used for this: `VersionOrderingWorkflow` renumbers `sort_order` whenever a build is indexed, so a batch that is still running would otherwise diff against the wrong build. Only "no such row" means there is no predecessor. A database error fails the activity so Temporal retries it, and a version ID that is not positive (what a task scheduled with the earlier `{ArtifactID, SortOrder}` input decodes to) is a non-retryable `InvalidInput` error, so the changelog workflow fails visibly instead of storing a build without a changelog.
+
+**Submodule changelogs:** The submodule pointers of both N-1 and N are read from git (`ResolveSubmodules` on each commit), and a submodule gets a changelog when the two pointers differ. The `submodules` list stored on a version during enrichment only holds the submodules whose pointer moved in that version, so it is not used as the starting point: a pointer that stayed put in N-1 and moved in N would be missed.
+
+**Commit not found:** When a version's commit is in none of the registered repositories, enrichment marks it `changelogStatus: "error_commit_not_found"`. The mark is not final. `FetchVersionsForEnrichment` returns the version again once the mark is at least one hour old, so a commit that is pushed later, or a repository that is registered later, is picked up by a later sync; the interval bounds the cost, since each attempt fetches every registered repository. While the mark is set, the version is skipped as a predecessor, so the next version is diffed against the nearest earlier version with a usable commit. When the version is enriched later, only its own changelog is computed; the next version keeps the changelog it has until a `ForceChangelog` run.
 
 **Dependency resolution:** If version N-1's enrichment hasn't completed when N's changelog is due, the workflow polls every 30s for up to 10 minutes. On timeout, the version is marked `changelogStatus: "pending_predecessor"` and retried on the next sync.
 
@@ -412,6 +656,7 @@ Activities are grouped into structs by responsibility, each with explicit depend
 | `VersionOrderingActivities` | Repository, HTTP client | Schema loading, manifest fetching, ordering, tag storage |
 | `ChangelogActivities` | Repository | Fetch versions for enrichment, store enriched commits, store changelogs |
 | `GitHubAuthorResolutionActivities` | Repository, GitHub client | Discover unresolved versions, cache author lookups, and merge usernames |
+| `IssueReferenceActivities` | Repository, GitHub client, repository allowlist | Discover unresolved versions, cache issue lookups, and merge issue references |
 | `GitActivities` | GitCacheManager | Local activities: clone/fetch repos, git show, resolve submodules, git log |
 
 All activity structs are registered on the worker via `w.RegisterActivity(struct)`, which auto-registers all exported methods.
@@ -427,7 +672,7 @@ All activity structs are registered on the worker via `w.RegisterActivity(struct
 | Git read operations (local) | 30s | 3 | git show, git log, git ls-tree |
 | Changelog DB activities | 30s | 3 | Standard DB reads/writes |
 | GitHub author page fetch | 30s | 3 | Keyset query for versions whose marker is missing or stale |
-| GitHub author batch | 10m per attempt, no schedule-to-close | 5 | Heartbeats provide liveness; the persistent cache carries GitHub progress across attempts; rate limits (`Retry-After` or `X-RateLimit-Reset`) override the next retry delay |
+| GitHub author batch | 10m per attempt, no schedule-to-close | 5 | Heartbeats provide liveness; the persistent cache carries GitHub progress across attempts; rate limits (`Retry-After` or `X-RateLimit-Reset`) override the next retry delay; after the last attempt a rate limit ends the chain and any other failure skips the page |
 
 All use exponential backoff (initial 1-2s, coefficient 2.0, max 30s-1m).
 
@@ -438,6 +683,23 @@ Two batching patterns are used:
 **Sliding window** (VersionBatchIndex, ExtractCommitBatch): Bounded concurrency via child workflows with signal-based completion tracking and `ContinueAsNew` pagination. Best for I/O-heavy work (API calls, downloads).
 
 **Sequential chunking** (VersionOrdering): `slices.Chunk(500)` splits data into batches, each dispatched as a separate activity call. Best for batch DB writes where the total dataset is computed in a single pass.
+
+## Index Migrations
+
+`artifact_versions` is read by every downloads page and API request, so no migration may hold a lock on it while an index builds. The `soad-migrate` job runs `migrate up` with golang-migrate, whose Postgres driver sends each file as one query: a file with several statements is one implicit transaction, and a file with one statement runs outside a transaction (`x-multi-statement` is not set on `DATABASE_URL`). So:
+
+- Build an index with `CREATE INDEX CONCURRENTLY` in a file that holds exactly that one statement, and drop one with `DROP INDEX CONCURRENTLY` the same way. Comments are fine; a second statement makes Postgres reject the file.
+- Replace an index in three files, as `000007`–`000009` do for `idx_versions_github_authors_unresolved`: build the new predicate under a temporary name, swap the names in one short transaction (renames lock only the indexes), then drop the old index. The old index survives until the last step, so the down migrations mirror the up ones and never rebuild under a lock either.
+
+A concurrent build that fails (a bad row, a deadlock, a cancelled job) leaves an `INVALID` index behind and the database dirty at that version. The job's retries then stop at `Dirty database version N` and the sync aborts with the old pods still running. The create files are deliberately not `IF NOT EXISTS`, which would accept the invalid index. To recover, fix the cause, then let the down file drop the leftover and run the build again:
+
+```bash
+migrate -path db/migrations -database "$DATABASE_URL" force N   # the version that failed
+migrate -path db/migrations -database "$DATABASE_URL" down 1    # DROP INDEX CONCURRENTLY IF EXISTS
+migrate -path db/migrations -database "$DATABASE_URL" up
+```
+
+For a failed concurrent drop (`000009`), `force` the version before it and run `up`; the drop is `IF EXISTS`. Forcing past a failed build instead is caught for the author index: the swap in `000008` refuses an invalid index. Nothing follows `000011` to catch it, so check `pg_index.indisvalid` for `idx_versions_issue_refs_unresolved` if that one was forced.
 
 ## Running Locally
 

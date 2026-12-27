@@ -776,27 +776,37 @@ func TestSplitMessage(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// ComputeChangelog body field contract: Body must be empty
+// ComputeChangelog body field contract: every commit carries its own body
 // ---------------------------------------------------------------------------
 
-func TestComputeChangelogBodyIsEmpty(t *testing.T) {
+func TestComputeChangelogBody(t *testing.T) {
 	repo := initRepo(t)
 	firstSHA := commitWithBody(t, repo, "f.txt", "v1", "First\n\nWith body text")
-	secondSHA := commitWithBody(t, repo, "f.txt", "v2", "Second\n\nAnother body")
+	commitWithBody(t, repo, "f.txt", "v2", "Second\n\nParagraph 1\n\nParagraph 2")
+	commitFile(t, repo, "f.txt", "v3", "Third")
+	commitWithBody(t, repo, "f.txt", "v4", "Fourth\n\nAnother body")
+	headSHA := commitWithBody(t, repo, "f.txt", "v5", "Fifth\n\n"+strings.Repeat("x", 3000))
+
+	// Newest first; the range excludes firstSHA. An oversized body is cut.
+	want := []string{
+		"Fifth|" + strings.Repeat("x", 2048) + "...",
+		"Fourth|Another body", "Third|", "Second|Paragraph 1\n\nParagraph 2",
+	}
 
 	for _, factory := range readerFactories(t) {
 		t.Run(factory.name, func(t *testing.T) {
 			reader := factory.fn(t.TempDir())
 			handle := cloneForReader(t, reader, repo)
-			commits, _, err := reader.ComputeChangelog(context.Background(), handle, firstSHA, secondSHA)
+			commits, _, err := reader.ComputeChangelog(context.Background(), handle, firstSHA, headSHA)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(commits) != 1 {
-				t.Fatalf("expected 1 commit, got %d", len(commits))
+			got := make([]string, len(commits))
+			for i, c := range commits {
+				got[i] = c.Message + "|" + c.Body
 			}
-			if commits[0].Body != "" {
-				t.Errorf("ComputeChangelog should not populate Body, got %q", commits[0].Body)
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("ComputeChangelog subject|body mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}

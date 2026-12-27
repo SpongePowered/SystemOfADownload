@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"go.temporal.io/sdk/temporal"
@@ -54,18 +55,19 @@ type VersionSyncOutput struct {
 // with schema-driven tag extraction.
 //
 // Concurrency model: two schedules per artifact (2m fast / metadata, 1h full /
-// search) fire this workflow with auto-generated unique workflow IDs per fire.
-// The Go SDK v1.41.1 does not expose WorkflowIDConflictPolicy on
+// search) fire this workflow, each under its own workflow ID
+// (version-sync-fast/<group>:<artifact>-<scheduled time>, or version-sync-full).
+// The Go SDK does not expose WorkflowIDConflictPolicy on
 // ScheduleWorkflowAction, so cross-schedule runs are not serialized at the
 // workflow-ID level; overlapping fires produce independent parent executions.
 // Idempotency under concurrent fires relies on three things: child workflow
-// IDs are scoped by parent run ID (so sibling parents can't collide on
-// children), StoreNewVersions is ON CONFLICT DO NOTHING (so duplicate inserts
-// are harmless), and the metadata path's asset-presence probe prevents ghost
-// rows. Worker versioning (UseVersioning + AutoUpgrade in cmd/worker/main.go)
-// means in-flight runs stay pinned to their start build ID — adding the
-// Source field is zero-value-safe and does not require workflow.GetVersion
-// because the workflow shape (activities called, order) is unchanged.
+// IDs are scoped by parent workflow ID and run (so sibling parents can't
+// collide on children), StoreNewVersions is ON CONFLICT DO NOTHING (so
+// duplicate inserts are harmless), and the metadata path's asset-presence
+// probe prevents ghost rows. Worker versioning (UseVersioning + AutoUpgrade in
+// cmd/worker/main.go) moves in-flight runs to the new build on their next
+// workflow task, where they replay from history: a change to the commands
+// this workflow issues, child workflow IDs included, needs workflow.GetVersion.
 func VersionSyncWorkflow(ctx workflow.Context, input VersionSyncInput) (*VersionSyncOutput, error) {
 	logger := workflow.GetLogger(ctx)
 	source := input.Source
@@ -158,13 +160,27 @@ func VersionSyncWorkflow(ctx workflow.Context, input VersionSyncInput) (*Version
 	// Ordering needs version rows but not assets or commits.
 	// Both can run concurrently.
 	//
-	// Child workflow IDs are scoped by this parent's RunID so two concurrent
-	// scheduled parents (fast + full firing within the same jitter window) do
-	// not collide on child starts. Top-level orderings started via
-	// PutArtifactSchema keep the unscoped `version-ordering-<g>-<a>` ID so
-	// TERMINATE_EXISTING on schema change still works for operator-initiated
-	// recomputes — the two scopes are intentionally disjoint.
-	parentRunID := workflow.GetInfo(ctx).WorkflowExecution.RunID
+	// Children hang off this run's workflow ID, so a run's whole tree shares a
+	// readable prefix and two concurrent scheduled parents (fast + full firing
+	// within the same jitter window) do not collide on child starts. The last
+	// group of the run ID keeps two runs of one workflow ID apart: Temporal
+	// lets a manually triggered schedule action reuse the ID of a closed run,
+	// whose abandoned grandchildren may still be retrying. Top-level orderings
+	// started via PutArtifactSchema use `version-ordering/<g>:<a>`, which
+	// TERMINATE_EXISTING relies on — the two scopes are intentionally disjoint.
+	execution := workflow.GetInfo(ctx).WorkflowExecution
+	childPrefix := execution.ID + "/" + execution.RunID[strings.LastIndexByte(execution.RunID, '-')+1:]
+	indexID := childPrefix + "/batch-index"
+	orderingID := childPrefix + "/ordering"
+	enrichID := childPrefix + "/commit-enrichment"
+	// A run that started its children under the old IDs replays with them.
+	// Drop this once no such run can be open (30m execution timeout).
+	if workflow.GetVersion(ctx, "readable-child-ids", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		scope := fmt.Sprintf("%s-%s-%s", input.GroupID, input.ArtifactID, execution.RunID)
+		indexID = "version-batch-index-" + scope
+		orderingID = "version-ordering-" + scope
+		enrichID = "commit-enrichment-" + scope
+	}
 
 	// Start indexing — for new versions, or all versions when force-reindexing.
 	versionsToIndex := storeResult.NewVersions
@@ -174,7 +190,7 @@ func VersionSyncWorkflow(ctx workflow.Context, input VersionSyncInput) (*Version
 	var indexFuture workflow.ChildWorkflowFuture
 	if len(versionsToIndex) > 0 {
 		indexOpts := workflow.ChildWorkflowOptions{
-			WorkflowID: fmt.Sprintf("version-batch-index-%s-%s-%s", input.GroupID, input.ArtifactID, parentRunID),
+			WorkflowID: indexID,
 		}
 		indexCtx := workflow.WithChildOptions(ctx, indexOpts)
 		indexFuture = workflow.ExecuteChildWorkflow(indexCtx, VersionBatchIndexWorkflow, VersionBatchIndexInput{
@@ -185,7 +201,7 @@ func VersionSyncWorkflow(ctx workflow.Context, input VersionSyncInput) (*Version
 
 	// Start ordering (for ALL versions)
 	orderingOpts := workflow.ChildWorkflowOptions{
-		WorkflowID: fmt.Sprintf("version-ordering-%s-%s-%s", input.GroupID, input.ArtifactID, parentRunID),
+		WorkflowID: orderingID,
 	}
 	orderingCtx := workflow.WithChildOptions(ctx, orderingOpts)
 	orderingFuture := workflow.ExecuteChildWorkflow(orderingCtx, VersionOrderingWorkflow, VersionOrderingInput{
@@ -208,7 +224,7 @@ func VersionSyncWorkflow(ctx workflow.Context, input VersionSyncInput) (*Version
 
 	// Enrich commit details and compute changelogs.
 	enrichOpts := workflow.ChildWorkflowOptions{
-		WorkflowID: fmt.Sprintf("commit-enrichment-%s-%s-%s", input.GroupID, input.ArtifactID, parentRunID),
+		WorkflowID: enrichID,
 	}
 	enrichCtx := workflow.WithChildOptions(ctx, enrichOpts)
 

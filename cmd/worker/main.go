@@ -23,6 +23,7 @@ import (
 	"go.uber.org/fx"
 
 	"github.com/spongepowered/systemofadownload/internal/activity"
+	"github.com/spongepowered/systemofadownload/internal/domain"
 	"github.com/spongepowered/systemofadownload/internal/gitcache"
 	"github.com/spongepowered/systemofadownload/internal/githubapi"
 	"github.com/spongepowered/systemofadownload/internal/otelsetup"
@@ -40,6 +41,7 @@ type Config struct {
 	DatabaseURL          string
 	GitCacheDir          string
 	GitHubToken          string
+	IssueRepos           domain.IssueRepoAllowlist
 	MetricsPort          string
 	BuildID              string
 	PodName              string
@@ -95,8 +97,15 @@ func NewConfig() *Config {
 	githubToken := os.Getenv("GITHUB_TOKEN")
 	if githubToken == "" {
 		slog.Warn("GITHUB_TOKEN is not set; GitHub author resolution will use " +
-			"unauthenticated requests (60/hour), so the backfill will crawl")
+			"unauthenticated requests (60/hour), so the backfill will crawl; " +
+			"issue reference resolution is switched off without a token")
 	}
+	issueRepos, issueReposSource, err := domain.ParseIssueRepoAllowlist(os.Getenv("ISSUE_REFERENCE_REPOS"))
+	if err != nil {
+		slog.Error("ISSUE_REFERENCE_REPOS is malformed; issue references are switched off", "error", err)
+	}
+	slog.Info("issue reference repositories", //nolint:gosec // operator-set, grammar-validated values logged as structured attributes
+		"source", issueReposSource, "repositories", issueRepos.Entries())
 	return &Config{
 		TemporalHostPort:     hostPort,
 		TemporalNamespace:    namespace,
@@ -106,6 +115,7 @@ func NewConfig() *Config {
 		DatabaseURL:          databaseURL,
 		GitCacheDir:          gitCacheDir,
 		GitHubToken:          githubToken,
+		IssueRepos:           issueRepos,
 		MetricsPort:          metricsPort,
 		BuildID:              buildID,
 		PodName:              podName,
@@ -213,6 +223,7 @@ func NewTemporalWorker(
 	orderingActivities *activity.VersionOrderingActivities,
 	changelogActivities *activity.ChangelogActivities,
 	githubAuthorActivities *activity.GitHubAuthorResolutionActivities,
+	issueReferenceActivities *activity.IssueReferenceActivities,
 	gitActivities *activity.GitActivities,
 ) worker.Worker {
 	w := worker.New(c, wf.VersionSyncTaskQueue, worker.Options{
@@ -237,11 +248,13 @@ func NewTemporalWorker(
 	w.RegisterWorkflow(wf.ChangelogBatchWorkflow)
 	w.RegisterWorkflow(wf.ChangelogVersionWorkflow)
 	w.RegisterWorkflow(wf.GitHubAuthorResolutionWorkflow)
+	w.RegisterWorkflow(wf.GitHubIssueReferenceWorkflow)
 	w.RegisterActivity(syncActivities)
 	w.RegisterActivity(indexActivities)
 	w.RegisterActivity(orderingActivities)
 	w.RegisterActivity(changelogActivities)
 	w.RegisterActivity(githubAuthorActivities)
+	w.RegisterActivity(issueReferenceActivities)
 	w.RegisterActivity(gitActivities)
 
 	lc.Append(fx.Hook{
@@ -292,6 +305,14 @@ func main() {
 				return &activity.GitHubAuthorResolutionActivities{
 					Repo:   repo,
 					GitHub: githubapi.NewClient(http.DefaultClient, cfg.GitHubToken),
+				}
+			},
+			func(cfg *Config, repo repository.Repository) *activity.IssueReferenceActivities {
+				return &activity.IssueReferenceActivities{
+					Repo:            repo,
+					GitHub:          githubapi.NewClient(http.DefaultClient, cfg.GitHubToken),
+					Allowlist:       cfg.IssueRepos,
+					TokenConfigured: cfg.GitHubToken != "",
 				}
 			},
 			func(cfg *Config) *gitcache.Manager {

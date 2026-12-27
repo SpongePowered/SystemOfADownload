@@ -880,6 +880,142 @@ func (_c *MockQuerier_GetArtifactVersionSchema_Call) RunAndReturn(run func(ctx c
 	return _c
 }
 
+// GetCommitBodyByAssetURL provides a mock function for the type MockQuerier
+func (_mock *MockQuerier) GetCommitBodyByAssetURL(ctx context.Context, downloadUrl string) ([]byte, error) {
+	ret := _mock.Called(ctx, downloadUrl)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetCommitBodyByAssetURL")
+	}
+
+	var r0 []byte
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) ([]byte, error)); ok {
+		return returnFunc(ctx, downloadUrl)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) []byte); ok {
+		r0 = returnFunc(ctx, downloadUrl)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]byte)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = returnFunc(ctx, downloadUrl)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockQuerier_GetCommitBodyByAssetURL_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetCommitBodyByAssetURL'
+type MockQuerier_GetCommitBodyByAssetURL_Call struct {
+	*mock.Call
+}
+
+// GetCommitBodyByAssetURL is a helper method to define mock.On call
+//   - ctx context.Context
+//   - downloadUrl string
+func (_e *MockQuerier_Expecter) GetCommitBodyByAssetURL(ctx interface{}, downloadUrl interface{}) *MockQuerier_GetCommitBodyByAssetURL_Call {
+	return &MockQuerier_GetCommitBodyByAssetURL_Call{Call: _e.mock.On("GetCommitBodyByAssetURL", ctx, downloadUrl)}
+}
+
+func (_c *MockQuerier_GetCommitBodyByAssetURL_Call) Run(run func(ctx context.Context, downloadUrl string)) *MockQuerier_GetCommitBodyByAssetURL_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockQuerier_GetCommitBodyByAssetURL_Call) Return(bytes []byte, err error) *MockQuerier_GetCommitBodyByAssetURL_Call {
+	_c.Call.Return(bytes, err)
+	return _c
+}
+
+func (_c *MockQuerier_GetCommitBodyByAssetURL_Call) RunAndReturn(run func(ctx context.Context, downloadUrl string) ([]byte, error)) *MockQuerier_GetCommitBodyByAssetURL_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// GetGitHubIssueCacheBatch provides a mock function for the type MockQuerier
+func (_mock *MockQuerier) GetGitHubIssueCacheBatch(ctx context.Context, refKeys []string) ([]db.GithubIssueCache, error) {
+	ret := _mock.Called(ctx, refKeys)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetGitHubIssueCacheBatch")
+	}
+
+	var r0 []db.GithubIssueCache
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, []string) ([]db.GithubIssueCache, error)); ok {
+		return returnFunc(ctx, refKeys)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, []string) []db.GithubIssueCache); ok {
+		r0 = returnFunc(ctx, refKeys)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]db.GithubIssueCache)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, []string) error); ok {
+		r1 = returnFunc(ctx, refKeys)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockQuerier_GetGitHubIssueCacheBatch_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetGitHubIssueCacheBatch'
+type MockQuerier_GetGitHubIssueCacheBatch_Call struct {
+	*mock.Call
+}
+
+// GetGitHubIssueCacheBatch is a helper method to define mock.On call
+//   - ctx context.Context
+//   - refKeys []string
+func (_e *MockQuerier_Expecter) GetGitHubIssueCacheBatch(ctx interface{}, refKeys interface{}) *MockQuerier_GetGitHubIssueCacheBatch_Call {
+	return &MockQuerier_GetGitHubIssueCacheBatch_Call{Call: _e.mock.On("GetGitHubIssueCacheBatch", ctx, refKeys)}
+}
+
+func (_c *MockQuerier_GetGitHubIssueCacheBatch_Call) Run(run func(ctx context.Context, refKeys []string)) *MockQuerier_GetGitHubIssueCacheBatch_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 []string
+		if args[1] != nil {
+			arg1 = args[1].([]string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockQuerier_GetGitHubIssueCacheBatch_Call) Return(githubIssueCaches []db.GithubIssueCache, err error) *MockQuerier_GetGitHubIssueCacheBatch_Call {
+	_c.Call.Return(githubIssueCaches, err)
+	return _c
+}
+
+func (_c *MockQuerier_GetGitHubIssueCacheBatch_Call) RunAndReturn(run func(ctx context.Context, refKeys []string) ([]db.GithubIssueCache, error)) *MockQuerier_GetGitHubIssueCacheBatch_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetGitHubUserCacheBatch provides a mock function for the type MockQuerier
 func (_mock *MockQuerier) GetGitHubUserCacheBatch(ctx context.Context, authorEmails []string) ([]db.GithubUserCache, error) {
 	ret := _mock.Called(ctx, authorEmails)
@@ -1015,8 +1151,8 @@ func (_c *MockQuerier_GetGroup_Call) RunAndReturn(run func(ctx context.Context, 
 }
 
 // GetPreviousVersion provides a mock function for the type MockQuerier
-func (_mock *MockQuerier) GetPreviousVersion(ctx context.Context, arg db.GetPreviousVersionParams) (db.ArtifactVersion, error) {
-	ret := _mock.Called(ctx, arg)
+func (_mock *MockQuerier) GetPreviousVersion(ctx context.Context, id int64) (db.ArtifactVersion, error) {
+	ret := _mock.Called(ctx, id)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetPreviousVersion")
@@ -1024,16 +1160,16 @@ func (_mock *MockQuerier) GetPreviousVersion(ctx context.Context, arg db.GetPrev
 
 	var r0 db.ArtifactVersion
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, db.GetPreviousVersionParams) (db.ArtifactVersion, error)); ok {
-		return returnFunc(ctx, arg)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) (db.ArtifactVersion, error)); ok {
+		return returnFunc(ctx, id)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, db.GetPreviousVersionParams) db.ArtifactVersion); ok {
-		r0 = returnFunc(ctx, arg)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) db.ArtifactVersion); ok {
+		r0 = returnFunc(ctx, id)
 	} else {
 		r0 = ret.Get(0).(db.ArtifactVersion)
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, db.GetPreviousVersionParams) error); ok {
-		r1 = returnFunc(ctx, arg)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64) error); ok {
+		r1 = returnFunc(ctx, id)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1047,20 +1183,20 @@ type MockQuerier_GetPreviousVersion_Call struct {
 
 // GetPreviousVersion is a helper method to define mock.On call
 //   - ctx context.Context
-//   - arg db.GetPreviousVersionParams
-func (_e *MockQuerier_Expecter) GetPreviousVersion(ctx interface{}, arg interface{}) *MockQuerier_GetPreviousVersion_Call {
-	return &MockQuerier_GetPreviousVersion_Call{Call: _e.mock.On("GetPreviousVersion", ctx, arg)}
+//   - id int64
+func (_e *MockQuerier_Expecter) GetPreviousVersion(ctx interface{}, id interface{}) *MockQuerier_GetPreviousVersion_Call {
+	return &MockQuerier_GetPreviousVersion_Call{Call: _e.mock.On("GetPreviousVersion", ctx, id)}
 }
 
-func (_c *MockQuerier_GetPreviousVersion_Call) Run(run func(ctx context.Context, arg db.GetPreviousVersionParams)) *MockQuerier_GetPreviousVersion_Call {
+func (_c *MockQuerier_GetPreviousVersion_Call) Run(run func(ctx context.Context, id int64)) *MockQuerier_GetPreviousVersion_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
 			arg0 = args[0].(context.Context)
 		}
-		var arg1 db.GetPreviousVersionParams
+		var arg1 int64
 		if args[1] != nil {
-			arg1 = args[1].(db.GetPreviousVersionParams)
+			arg1 = args[1].(int64)
 		}
 		run(
 			arg0,
@@ -1075,7 +1211,7 @@ func (_c *MockQuerier_GetPreviousVersion_Call) Return(artifactVersion db.Artifac
 	return _c
 }
 
-func (_c *MockQuerier_GetPreviousVersion_Call) RunAndReturn(run func(ctx context.Context, arg db.GetPreviousVersionParams) (db.ArtifactVersion, error)) *MockQuerier_GetPreviousVersion_Call {
+func (_c *MockQuerier_GetPreviousVersion_Call) RunAndReturn(run func(ctx context.Context, id int64) (db.ArtifactVersion, error)) *MockQuerier_GetPreviousVersion_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -2213,6 +2349,74 @@ func (_c *MockQuerier_ListVersionsNeedingGitHubAuthorResolution_Call) RunAndRetu
 	return _c
 }
 
+// ListVersionsNeedingIssueResolution provides a mock function for the type MockQuerier
+func (_mock *MockQuerier) ListVersionsNeedingIssueResolution(ctx context.Context, arg db.ListVersionsNeedingIssueResolutionParams) ([]int64, error) {
+	ret := _mock.Called(ctx, arg)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListVersionsNeedingIssueResolution")
+	}
+
+	var r0 []int64
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, db.ListVersionsNeedingIssueResolutionParams) ([]int64, error)); ok {
+		return returnFunc(ctx, arg)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, db.ListVersionsNeedingIssueResolutionParams) []int64); ok {
+		r0 = returnFunc(ctx, arg)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]int64)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, db.ListVersionsNeedingIssueResolutionParams) error); ok {
+		r1 = returnFunc(ctx, arg)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockQuerier_ListVersionsNeedingIssueResolution_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListVersionsNeedingIssueResolution'
+type MockQuerier_ListVersionsNeedingIssueResolution_Call struct {
+	*mock.Call
+}
+
+// ListVersionsNeedingIssueResolution is a helper method to define mock.On call
+//   - ctx context.Context
+//   - arg db.ListVersionsNeedingIssueResolutionParams
+func (_e *MockQuerier_Expecter) ListVersionsNeedingIssueResolution(ctx interface{}, arg interface{}) *MockQuerier_ListVersionsNeedingIssueResolution_Call {
+	return &MockQuerier_ListVersionsNeedingIssueResolution_Call{Call: _e.mock.On("ListVersionsNeedingIssueResolution", ctx, arg)}
+}
+
+func (_c *MockQuerier_ListVersionsNeedingIssueResolution_Call) Run(run func(ctx context.Context, arg db.ListVersionsNeedingIssueResolutionParams)) *MockQuerier_ListVersionsNeedingIssueResolution_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 db.ListVersionsNeedingIssueResolutionParams
+		if args[1] != nil {
+			arg1 = args[1].(db.ListVersionsNeedingIssueResolutionParams)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockQuerier_ListVersionsNeedingIssueResolution_Call) Return(int64s []int64, err error) *MockQuerier_ListVersionsNeedingIssueResolution_Call {
+	_c.Call.Return(int64s, err)
+	return _c
+}
+
+func (_c *MockQuerier_ListVersionsNeedingIssueResolution_Call) RunAndReturn(run func(ctx context.Context, arg db.ListVersionsNeedingIssueResolutionParams) ([]int64, error)) *MockQuerier_ListVersionsNeedingIssueResolution_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // UpdateArtifactFields provides a mock function for the type MockQuerier
 func (_mock *MockQuerier) UpdateArtifactFields(ctx context.Context, arg db.UpdateArtifactFieldsParams) (db.Artifact, error) {
 	ret := _mock.Called(ctx, arg)
@@ -2446,6 +2650,72 @@ func (_c *MockQuerier_UpdateArtifactVersionSchema_Call) Return(err error) *MockQ
 }
 
 func (_c *MockQuerier_UpdateArtifactVersionSchema_Call) RunAndReturn(run func(ctx context.Context, arg db.UpdateArtifactVersionSchemaParams) error) *MockQuerier_UpdateArtifactVersionSchema_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// UpsertGitHubIssueCache provides a mock function for the type MockQuerier
+func (_mock *MockQuerier) UpsertGitHubIssueCache(ctx context.Context, arg db.UpsertGitHubIssueCacheParams) (bool, error) {
+	ret := _mock.Called(ctx, arg)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpsertGitHubIssueCache")
+	}
+
+	var r0 bool
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, db.UpsertGitHubIssueCacheParams) (bool, error)); ok {
+		return returnFunc(ctx, arg)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, db.UpsertGitHubIssueCacheParams) bool); ok {
+		r0 = returnFunc(ctx, arg)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, db.UpsertGitHubIssueCacheParams) error); ok {
+		r1 = returnFunc(ctx, arg)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockQuerier_UpsertGitHubIssueCache_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpsertGitHubIssueCache'
+type MockQuerier_UpsertGitHubIssueCache_Call struct {
+	*mock.Call
+}
+
+// UpsertGitHubIssueCache is a helper method to define mock.On call
+//   - ctx context.Context
+//   - arg db.UpsertGitHubIssueCacheParams
+func (_e *MockQuerier_Expecter) UpsertGitHubIssueCache(ctx interface{}, arg interface{}) *MockQuerier_UpsertGitHubIssueCache_Call {
+	return &MockQuerier_UpsertGitHubIssueCache_Call{Call: _e.mock.On("UpsertGitHubIssueCache", ctx, arg)}
+}
+
+func (_c *MockQuerier_UpsertGitHubIssueCache_Call) Run(run func(ctx context.Context, arg db.UpsertGitHubIssueCacheParams)) *MockQuerier_UpsertGitHubIssueCache_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 db.UpsertGitHubIssueCacheParams
+		if args[1] != nil {
+			arg1 = args[1].(db.UpsertGitHubIssueCacheParams)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockQuerier_UpsertGitHubIssueCache_Call) Return(b bool, err error) *MockQuerier_UpsertGitHubIssueCache_Call {
+	_c.Call.Return(b, err)
+	return _c
+}
+
+func (_c *MockQuerier_UpsertGitHubIssueCache_Call) RunAndReturn(run func(ctx context.Context, arg db.UpsertGitHubIssueCacheParams) (bool, error)) *MockQuerier_UpsertGitHubIssueCache_Call {
 	_c.Call.Return(run)
 	return _c
 }

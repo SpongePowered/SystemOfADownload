@@ -160,6 +160,15 @@ UPDATE artifact_versions
 SET commit_body = $2
 WHERE id = $1;
 
+-- name: GetCommitBodyByAssetURL :one
+-- shortcut: no index on download_url, one scan of the assets table per
+-- indexed version; add one if the scan shows up in reindex timings.
+SELECT av.commit_body
+FROM artifact_versions av
+JOIN artifact_versioned_assets a ON a.artifact_version_id = av.id
+WHERE a.download_url = $1
+LIMIT 1;
+
 -- name: GetArtifactVersionForUpdate :one
 SELECT * FROM artifact_versions
 WHERE id = $1
@@ -172,7 +181,7 @@ FOR UPDATE;
 SELECT id
 FROM artifact_versions
 WHERE commit_body->>'enrichedAt' IS NOT NULL
-  AND (commit_body->'authorResolution'->>'schema') IS DISTINCT FROM '1'
+  AND COALESCE((commit_body->'authorResolution'->>'schema')::int, 0) < 1
   AND (sqlc.narg('before_id')::bigint IS NULL OR id < sqlc.narg('before_id'))
 ORDER BY id DESC
 LIMIT sqlc.arg('page_size');
@@ -194,6 +203,45 @@ ON CONFLICT (author_email) DO UPDATE SET
     expires_at = EXCLUDED.expires_at,
     updated_at = NOW()
 RETURNING *;
+
+-- The predicate must stay identical to idx_versions_issue_refs_unresolved,
+-- including the literal schema version, or the partial index is not used.
+-- Guarded by TestIssueResolutionSchemaMatchesSQL.
+-- name: ListVersionsNeedingIssueResolution :many
+SELECT id
+FROM artifact_versions
+WHERE commit_body->>'enrichedAt' IS NOT NULL
+  AND COALESCE((commit_body->'issueResolution'->>'schema')::int, 0) < 1
+  AND (sqlc.narg('before_id')::bigint IS NULL OR id < sqlc.narg('before_id'))
+ORDER BY id DESC
+LIMIT sqlc.arg('page_size');
+
+-- Expired misses are left out so they are looked up again. Suppressed rows
+-- are always returned: a takedown must win even after its row expired.
+-- name: GetGitHubIssueCacheBatch :many
+SELECT * FROM github_issue_cache
+WHERE ref_key = ANY(sqlc.arg('ref_keys')::text[])
+  AND (suppressed OR expires_at IS NULL OR expires_at > NOW());
+
+-- suppressed is deliberately absent from the update list: a takedown must
+-- survive the next lookup of the same issue. It is returned so a lookup that
+-- raced a takedown still treats the key as a miss.
+-- name: UpsertGitHubIssueCache :one
+INSERT INTO github_issue_cache (ref_key, kind, title, issue_created_at, expires_at)
+VALUES (
+    LOWER(sqlc.arg('ref_key')),
+    sqlc.narg('kind'),
+    sqlc.narg('title'),
+    sqlc.narg('issue_created_at'),
+    sqlc.narg('expires_at')
+)
+ON CONFLICT (ref_key) DO UPDATE SET
+    kind = EXCLUDED.kind,
+    title = EXCLUDED.title,
+    issue_created_at = EXCLUDED.issue_created_at,
+    expires_at = EXCLUDED.expires_at,
+    updated_at = NOW()
+RETURNING suppressed;
 
 -- name: CreateArtifactVersionTag :one
 INSERT INTO artifact_versioned_tags (artifact_version_id, tag_key, tag_value)
@@ -234,13 +282,20 @@ ORDER BY t.artifact_version_id, t.tag_key;
 SELECT * FROM artifact_versions WHERE id = $1;
 
 -- name: ListVersionsNeedingEnrichment :many
+-- A commit that was not found is looked for again once its mark is an hour
+-- old; the interval bounds the cost, since every attempt fetches each
+-- registered repository. enrichedAt is always written as UTC
+-- "YYYY-MM-DDTHH:MI:SSZ", so it compares as text.
 SELECT av.*
 FROM artifact_versions av
 JOIN artifacts a ON av.artifact_id = a.id
 WHERE a.group_id = $1 AND a.artifact_id = $2
   AND av.commit_body IS NOT NULL
   AND av.commit_body->>'sha' IS NOT NULL
-  AND (av.commit_body->>'enrichedAt') IS NULL
+  AND ((av.commit_body->>'enrichedAt') IS NULL
+       OR (av.commit_body->>'changelogStatus' = 'error_commit_not_found'
+           AND av.commit_body->>'enrichedAt'
+               < to_char((NOW() AT TIME ZONE 'UTC') - INTERVAL '1 hour', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))
   AND av.sort_order > 0
 ORDER BY av.sort_order ASC;
 
@@ -256,13 +311,23 @@ WHERE a.group_id = $1 AND a.artifact_id = $2
 ORDER BY av.sort_order ASC;
 
 -- name: GetPreviousVersion :one
-SELECT av.*
-FROM artifact_versions av
-WHERE av.artifact_id = $1
-  AND av.sort_order < $2 AND av.sort_order > 0
-  AND av.commit_body IS NOT NULL
-  AND av.commit_body->>'sha' IS NOT NULL
-ORDER BY av.sort_order DESC
+-- Resolved from the version's current sort_order in one statement: ordering
+-- renumbers sort_order whenever a build is indexed, so a value read earlier
+-- may already belong to another build. A build whose commit was not found
+-- cannot be diffed against and is passed over.
+--
+-- Scalar subqueries rather than a self-join: they are evaluated once, so the
+-- outer scan is an ordered walk of idx_versions_artifact_sort that stops at
+-- the first usable row. The join read every earlier build and sorted them.
+SELECT prev.*
+FROM artifact_versions prev
+WHERE prev.artifact_id = (SELECT cur.artifact_id FROM artifact_versions cur WHERE cur.id = $1)
+  AND prev.sort_order < (SELECT cur.sort_order FROM artifact_versions cur WHERE cur.id = $1)
+  AND prev.sort_order > 0
+  AND prev.commit_body IS NOT NULL
+  AND prev.commit_body->>'sha' IS NOT NULL
+  AND prev.commit_body->>'changelogStatus' IS DISTINCT FROM 'error_commit_not_found'
+ORDER BY prev.sort_order DESC
 LIMIT 1;
 
 -- name: IsVersionEnriched :one

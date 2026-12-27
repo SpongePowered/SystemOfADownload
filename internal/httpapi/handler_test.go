@@ -1346,6 +1346,44 @@ func TestGitHubAuthorResolutionScheduleOptions(t *testing.T) {
 	}
 }
 
+func TestGitHubIssueReferenceScheduleOptions(t *testing.T) {
+	t.Parallel()
+
+	opts := NewGitHubIssueReferenceScheduleOptions()
+	if opts.ID != workflow.GitHubIssueReferenceScheduleID {
+		t.Errorf("ID = %q, want %q", opts.ID, workflow.GitHubIssueReferenceScheduleID)
+	}
+	if opts.ID == workflow.GitHubAuthorResolutionScheduleID {
+		t.Error("issue references must have their own schedule, independent of author resolution")
+	}
+	if opts.Paused {
+		t.Error("schedule must be created running")
+	}
+	if opts.Overlap != enumspb.SCHEDULE_OVERLAP_POLICY_SKIP {
+		t.Errorf("Overlap = %v, want SKIP", opts.Overlap)
+	}
+	if len(opts.Spec.Intervals) != 1 || opts.Spec.Intervals[0].Every != 2*time.Minute {
+		t.Errorf("Intervals = %#v, want one 2-minute interval", opts.Spec.Intervals)
+	}
+
+	action, ok := opts.Action.(*client.ScheduleWorkflowAction)
+	if !ok {
+		t.Fatalf("Action = %T, want *client.ScheduleWorkflowAction", opts.Action)
+	}
+	if action.TaskQueue != workflow.VersionSyncTaskQueue {
+		t.Errorf("TaskQueue = %q, want %q", action.TaskQueue, workflow.VersionSyncTaskQueue)
+	}
+	if action.WorkflowExecutionTimeout != 2*time.Hour {
+		t.Errorf("WorkflowExecutionTimeout = %v, want 2h so a wedged chain cannot hide later ticks", action.WorkflowExecutionTimeout)
+	}
+	if len(action.Args) != 1 {
+		t.Fatalf("Args = %#v, want one workflow input", action.Args)
+	}
+	if _, ok := action.Args[0].(workflow.GitHubIssueReferenceInput); !ok {
+		t.Errorf("Args[0] = %T, want GitHubIssueReferenceInput", action.Args[0])
+	}
+}
+
 // TestRegisterArtifactCreatesDualSchedules verifies the registration path
 // creates both the fast (metadata) and full (search) schedules. This is the
 // dual-schedule invariant the whole feature rests on.

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -26,7 +28,30 @@ func templateFuncs(assets *AssetManifest) template.FuncMap {
 		"currentYear": func() int { return time.Now().Year() },
 		"subtract":    func(a, b int) int { return a - b },
 		"asset":       func(logical string) string { return assets.URL(logical) },
+		"linkify":     linkifyBody,
 	}
+}
+
+var bodyURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
+
+// linkifyBody escapes a commit body and turns its http(s) URLs into links.
+func linkifyBody(body string) template.HTML {
+	var b strings.Builder
+	last := 0
+	for _, m := range bodyURLPattern.FindAllStringIndex(body, -1) {
+		// Sentence punctuation after a URL is not part of it. A closing
+		// bracket is, when the URL opened one (wiki page names do).
+		url := strings.TrimRight(body[m[0]:m[1]], ".,;:!?")
+		if !strings.Contains(url, "(") {
+			url = strings.TrimRight(url, ").,;:!?")
+		}
+		escaped := template.HTMLEscapeString(url)
+		b.WriteString(template.HTMLEscapeString(body[last:m[0]]))
+		b.WriteString(`<a href="` + escaped + `" target="_blank" rel="noopener noreferrer">` + escaped + `</a>`)
+		last = m[0] + len(url)
+	}
+	b.WriteString(template.HTMLEscapeString(body[last:]))
+	return template.HTML(b.String()) //nolint:gosec // every piece is escaped above; only http(s) URLs become links
 }
 
 // ParseTemplates parses all embedded templates with the shared layout.

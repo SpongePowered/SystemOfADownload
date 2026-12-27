@@ -46,6 +46,16 @@ type ArtifactVersionedTag struct {
 	TagValue          string
 }
 
+type GithubIssueCache struct {
+	RefKey         string
+	Kind           *string
+	Title          *string
+	IssueCreatedAt pgtype.Timestamptz
+	Suppressed     bool
+	ExpiresAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+}
+
 type GithubUserCache struct {
 	AuthorEmail    string
 	GithubUsername *string

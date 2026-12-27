@@ -131,6 +131,7 @@ type ComputeChangelogOutput struct {
 type ChangelogCommit struct {
 	Sha         string
 	Message     string
+	Body        string
 	AuthorName  string
 	AuthorEmail string
 	CommitDate  string
@@ -148,6 +149,7 @@ func (a *GitActivities) ComputeChangelog(ctx context.Context, input ComputeChang
 		out[i] = ChangelogCommit{
 			Sha:         c.Sha,
 			Message:     c.Message,
+			Body:        c.Body,
 			AuthorName:  c.AuthorName,
 			AuthorEmail: c.AuthorEmail,
 			CommitDate:  c.CommitDate,

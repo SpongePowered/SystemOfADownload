@@ -34,9 +34,23 @@ type Querier interface {
 	GetArtifactVersionByID(ctx context.Context, id int64) (ArtifactVersion, error)
 	GetArtifactVersionForUpdate(ctx context.Context, id int64) (ArtifactVersion, error)
 	GetArtifactVersionSchema(ctx context.Context, arg GetArtifactVersionSchemaParams) ([]byte, error)
+	// shortcut: no index on download_url, one scan of the assets table per
+	// indexed version; add one if the scan shows up in reindex timings.
+	GetCommitBodyByAssetURL(ctx context.Context, downloadUrl string) ([]byte, error)
+	// Expired misses are left out so they are looked up again. Suppressed rows
+	// are always returned: a takedown must win even after its row expired.
+	GetGitHubIssueCacheBatch(ctx context.Context, refKeys []string) ([]GithubIssueCache, error)
 	GetGitHubUserCacheBatch(ctx context.Context, authorEmails []string) ([]GithubUserCache, error)
 	GetGroup(ctx context.Context, mavenID string) (Group, error)
-	GetPreviousVersion(ctx context.Context, arg GetPreviousVersionParams) (ArtifactVersion, error)
+	// Resolved from the version's current sort_order in one statement: ordering
+	// renumbers sort_order whenever a build is indexed, so a value read earlier
+	// may already belong to another build. A build whose commit was not found
+	// cannot be diffed against and is passed over.
+	//
+	// Scalar subqueries rather than a self-join: they are evaluated once, so the
+	// outer scan is an ordered walk of idx_versions_artifact_sort that stops at
+	// the first usable row. The join read every earlier build and sorted them.
+	GetPreviousVersion(ctx context.Context, id int64) (ArtifactVersion, error)
 	// Returns the artifact_version row plus its assets and tags pre-aggregated
 	// as JSON, in a single round-trip. The aggregates live in a CTE aliased
 	// `agg` so sqlc has a real `agg.assets_json` / `agg.tags_json` target for
@@ -64,15 +78,27 @@ type Querier interface {
 	ListGroups(ctx context.Context) ([]Group, error)
 	ListTagsForVersions(ctx context.Context, dollar_1 []int64) ([]ArtifactVersionedTag, error)
 	ListVersionsNeedingChangelog(ctx context.Context, arg ListVersionsNeedingChangelogParams) ([]ArtifactVersion, error)
+	// A commit that was not found is looked for again once its mark is an hour
+	// old; the interval bounds the cost, since every attempt fetches each
+	// registered repository. enrichedAt is always written as UTC
+	// "YYYY-MM-DDTHH:MI:SSZ", so it compares as text.
 	ListVersionsNeedingEnrichment(ctx context.Context, arg ListVersionsNeedingEnrichmentParams) ([]ArtifactVersion, error)
 	// The predicate must stay identical to idx_versions_github_authors_unresolved,
 	// including the literal schema version, or the partial index is not used.
 	// Guarded by TestAuthorResolutionSchemaMatchesSQL.
 	ListVersionsNeedingGitHubAuthorResolution(ctx context.Context, arg ListVersionsNeedingGitHubAuthorResolutionParams) ([]int64, error)
+	// The predicate must stay identical to idx_versions_issue_refs_unresolved,
+	// including the literal schema version, or the partial index is not used.
+	// Guarded by TestIssueResolutionSchemaMatchesSQL.
+	ListVersionsNeedingIssueResolution(ctx context.Context, arg ListVersionsNeedingIssueResolutionParams) ([]int64, error)
 	UpdateArtifactFields(ctx context.Context, arg UpdateArtifactFieldsParams) (Artifact, error)
 	UpdateArtifactVersionCommitBody(ctx context.Context, arg UpdateArtifactVersionCommitBodyParams) error
 	UpdateArtifactVersionOrder(ctx context.Context, arg UpdateArtifactVersionOrderParams) error
 	UpdateArtifactVersionSchema(ctx context.Context, arg UpdateArtifactVersionSchemaParams) error
+	// suppressed is deliberately absent from the update list: a takedown must
+	// survive the next lookup of the same issue. It is returned so a lookup that
+	// raced a takedown still treats the key as a miss.
+	UpsertGitHubIssueCache(ctx context.Context, arg UpsertGitHubIssueCacheParams) (bool, error)
 	UpsertGitHubUserCache(ctx context.Context, arg UpsertGitHubUserCacheParams) (GithubUserCache, error)
 }
 

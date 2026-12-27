@@ -347,6 +347,59 @@ func (q *Queries) GetArtifactVersionSchema(ctx context.Context, arg GetArtifactV
 	return version_schema, err
 }
 
+const getCommitBodyByAssetURL = `-- name: GetCommitBodyByAssetURL :one
+SELECT av.commit_body
+FROM artifact_versions av
+JOIN artifact_versioned_assets a ON a.artifact_version_id = av.id
+WHERE a.download_url = $1
+LIMIT 1
+`
+
+// shortcut: no index on download_url, one scan of the assets table per
+// indexed version; add one if the scan shows up in reindex timings.
+func (q *Queries) GetCommitBodyByAssetURL(ctx context.Context, downloadUrl string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getCommitBodyByAssetURL, downloadUrl)
+	var commit_body []byte
+	err := row.Scan(&commit_body)
+	return commit_body, err
+}
+
+const getGitHubIssueCacheBatch = `-- name: GetGitHubIssueCacheBatch :many
+SELECT ref_key, kind, title, issue_created_at, suppressed, expires_at, updated_at FROM github_issue_cache
+WHERE ref_key = ANY($1::text[])
+  AND (suppressed OR expires_at IS NULL OR expires_at > NOW())
+`
+
+// Expired misses are left out so they are looked up again. Suppressed rows
+// are always returned: a takedown must win even after its row expired.
+func (q *Queries) GetGitHubIssueCacheBatch(ctx context.Context, refKeys []string) ([]GithubIssueCache, error) {
+	rows, err := q.db.Query(ctx, getGitHubIssueCacheBatch, refKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GithubIssueCache
+	for rows.Next() {
+		var i GithubIssueCache
+		if err := rows.Scan(
+			&i.RefKey,
+			&i.Kind,
+			&i.Title,
+			&i.IssueCreatedAt,
+			&i.Suppressed,
+			&i.ExpiresAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getGitHubUserCacheBatch = `-- name: GetGitHubUserCacheBatch :many
 SELECT author_email, github_username, expires_at, updated_at FROM github_user_cache
 WHERE author_email = ANY($1::text[])
@@ -391,23 +444,28 @@ func (q *Queries) GetGroup(ctx context.Context, mavenID string) (Group, error) {
 }
 
 const getPreviousVersion = `-- name: GetPreviousVersion :one
-SELECT av.id, av.artifact_id, av.version, av.sort_order, av.recommended, av.commit_body
-FROM artifact_versions av
-WHERE av.artifact_id = $1
-  AND av.sort_order < $2 AND av.sort_order > 0
-  AND av.commit_body IS NOT NULL
-  AND av.commit_body->>'sha' IS NOT NULL
-ORDER BY av.sort_order DESC
+SELECT prev.id, prev.artifact_id, prev.version, prev.sort_order, prev.recommended, prev.commit_body
+FROM artifact_versions prev
+WHERE prev.artifact_id = (SELECT cur.artifact_id FROM artifact_versions cur WHERE cur.id = $1)
+  AND prev.sort_order < (SELECT cur.sort_order FROM artifact_versions cur WHERE cur.id = $1)
+  AND prev.sort_order > 0
+  AND prev.commit_body IS NOT NULL
+  AND prev.commit_body->>'sha' IS NOT NULL
+  AND prev.commit_body->>'changelogStatus' IS DISTINCT FROM 'error_commit_not_found'
+ORDER BY prev.sort_order DESC
 LIMIT 1
 `
 
-type GetPreviousVersionParams struct {
-	ArtifactID int64
-	SortOrder  int32
-}
-
-func (q *Queries) GetPreviousVersion(ctx context.Context, arg GetPreviousVersionParams) (ArtifactVersion, error) {
-	row := q.db.QueryRow(ctx, getPreviousVersion, arg.ArtifactID, arg.SortOrder)
+// Resolved from the version's current sort_order in one statement: ordering
+// renumbers sort_order whenever a build is indexed, so a value read earlier
+// may already belong to another build. A build whose commit was not found
+// cannot be diffed against and is passed over.
+//
+// Scalar subqueries rather than a self-join: they are evaluated once, so the
+// outer scan is an ordered walk of idx_versions_artifact_sort that stops at
+// the first usable row. The join read every earlier build and sorted them.
+func (q *Queries) GetPreviousVersion(ctx context.Context, id int64) (ArtifactVersion, error) {
+	row := q.db.QueryRow(ctx, getPreviousVersion, id)
 	var i ArtifactVersion
 	err := row.Scan(
 		&i.ID,
@@ -935,7 +993,10 @@ JOIN artifacts a ON av.artifact_id = a.id
 WHERE a.group_id = $1 AND a.artifact_id = $2
   AND av.commit_body IS NOT NULL
   AND av.commit_body->>'sha' IS NOT NULL
-  AND (av.commit_body->>'enrichedAt') IS NULL
+  AND ((av.commit_body->>'enrichedAt') IS NULL
+       OR (av.commit_body->>'changelogStatus' = 'error_commit_not_found'
+           AND av.commit_body->>'enrichedAt'
+               < to_char((NOW() AT TIME ZONE 'UTC') - INTERVAL '1 hour', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))
   AND av.sort_order > 0
 ORDER BY av.sort_order ASC
 `
@@ -945,6 +1006,10 @@ type ListVersionsNeedingEnrichmentParams struct {
 	ArtifactID string
 }
 
+// A commit that was not found is looked for again once its mark is an hour
+// old; the interval bounds the cost, since every attempt fetches each
+// registered repository. enrichedAt is always written as UTC
+// "YYYY-MM-DDTHH:MI:SSZ", so it compares as text.
 func (q *Queries) ListVersionsNeedingEnrichment(ctx context.Context, arg ListVersionsNeedingEnrichmentParams) ([]ArtifactVersion, error) {
 	rows, err := q.db.Query(ctx, listVersionsNeedingEnrichment, arg.GroupID, arg.ArtifactID)
 	if err != nil {
@@ -976,7 +1041,7 @@ const listVersionsNeedingGitHubAuthorResolution = `-- name: ListVersionsNeedingG
 SELECT id
 FROM artifact_versions
 WHERE commit_body->>'enrichedAt' IS NOT NULL
-  AND (commit_body->'authorResolution'->>'schema') IS DISTINCT FROM '1'
+  AND COALESCE((commit_body->'authorResolution'->>'schema')::int, 0) < 1
   AND ($1::bigint IS NULL OR id < $1)
 ORDER BY id DESC
 LIMIT $2
@@ -992,6 +1057,44 @@ type ListVersionsNeedingGitHubAuthorResolutionParams struct {
 // Guarded by TestAuthorResolutionSchemaMatchesSQL.
 func (q *Queries) ListVersionsNeedingGitHubAuthorResolution(ctx context.Context, arg ListVersionsNeedingGitHubAuthorResolutionParams) ([]int64, error) {
 	rows, err := q.db.Query(ctx, listVersionsNeedingGitHubAuthorResolution, arg.BeforeID, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVersionsNeedingIssueResolution = `-- name: ListVersionsNeedingIssueResolution :many
+SELECT id
+FROM artifact_versions
+WHERE commit_body->>'enrichedAt' IS NOT NULL
+  AND COALESCE((commit_body->'issueResolution'->>'schema')::int, 0) < 1
+  AND ($1::bigint IS NULL OR id < $1)
+ORDER BY id DESC
+LIMIT $2
+`
+
+type ListVersionsNeedingIssueResolutionParams struct {
+	BeforeID *int64
+	PageSize int32
+}
+
+// The predicate must stay identical to idx_versions_issue_refs_unresolved,
+// including the literal schema version, or the partial index is not used.
+// Guarded by TestIssueResolutionSchemaMatchesSQL.
+func (q *Queries) ListVersionsNeedingIssueResolution(ctx context.Context, arg ListVersionsNeedingIssueResolutionParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listVersionsNeedingIssueResolution, arg.BeforeID, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -1099,6 +1202,48 @@ type UpdateArtifactVersionSchemaParams struct {
 func (q *Queries) UpdateArtifactVersionSchema(ctx context.Context, arg UpdateArtifactVersionSchemaParams) error {
 	_, err := q.db.Exec(ctx, updateArtifactVersionSchema, arg.GroupID, arg.ArtifactID, arg.VersionSchema)
 	return err
+}
+
+const upsertGitHubIssueCache = `-- name: UpsertGitHubIssueCache :one
+INSERT INTO github_issue_cache (ref_key, kind, title, issue_created_at, expires_at)
+VALUES (
+    LOWER($1),
+    $2,
+    $3,
+    $4,
+    $5
+)
+ON CONFLICT (ref_key) DO UPDATE SET
+    kind = EXCLUDED.kind,
+    title = EXCLUDED.title,
+    issue_created_at = EXCLUDED.issue_created_at,
+    expires_at = EXCLUDED.expires_at,
+    updated_at = NOW()
+RETURNING suppressed
+`
+
+type UpsertGitHubIssueCacheParams struct {
+	RefKey         string
+	Kind           *string
+	Title          *string
+	IssueCreatedAt pgtype.Timestamptz
+	ExpiresAt      pgtype.Timestamptz
+}
+
+// suppressed is deliberately absent from the update list: a takedown must
+// survive the next lookup of the same issue. It is returned so a lookup that
+// raced a takedown still treats the key as a miss.
+func (q *Queries) UpsertGitHubIssueCache(ctx context.Context, arg UpsertGitHubIssueCacheParams) (bool, error) {
+	row := q.db.QueryRow(ctx, upsertGitHubIssueCache,
+		arg.RefKey,
+		arg.Kind,
+		arg.Title,
+		arg.IssueCreatedAt,
+		arg.ExpiresAt,
+	)
+	var suppressed bool
+	err := row.Scan(&suppressed)
+	return suppressed, err
 }
 
 const upsertGitHubUserCache = `-- name: UpsertGitHubUserCache :one

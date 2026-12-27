@@ -44,6 +44,11 @@ type CommitInfo struct {
 	EnrichedAt string            `json:"enrichedAt,omitempty"`
 	// AuthorResolution marks completion of durable GitHub author resolution.
 	AuthorResolution *AuthorResolution `json:"authorResolution,omitempty"`
+	// References are the issue and pull request references found in Message
+	// and Body that resolved to something in an allowlisted repository.
+	References []IssueReference `json:"references,omitempty"`
+	// IssueResolution marks completion of issue reference resolution.
+	IssueResolution *IssueResolution `json:"issueResolution,omitempty"`
 
 	// ChangelogStatus tracks pending changelog computation.
 	// "pending_predecessor" means N-1 was not yet enriched.
@@ -58,7 +63,11 @@ type CommitAuthor struct {
 }
 
 // AuthorResolutionSchema is the current GitHub author resolution logic version.
-// Versions carrying an older schema are treated as stale and resolved again.
+// Versions carrying an older schema are treated as stale and resolved again;
+// versions carrying this schema or a newer one are current. The SQL predicate
+// (schema < N, a missing marker counting as 0) and the Go check (schema >= N)
+// agree on that, so rolling back past a bump does not rescan rows the newer
+// build stamped.
 //
 // Bumping this requires a migration that replaces
 // idx_versions_github_authors_unresolved, because the partial index predicate
@@ -83,6 +92,8 @@ type SubmoduleCommit struct {
 	Message    string        `json:"message,omitempty"`
 	Author     *CommitAuthor `json:"author,omitempty"`
 	CommitDate string        `json:"commitDate,omitempty"`
+	// References are the resolved issue references found in Message.
+	References []IssueReference `json:"references,omitempty"`
 }
 
 // Changelog holds the list of commits between two consecutive versions.
@@ -97,8 +108,11 @@ type CommitSummary struct {
 	Sha        string        `json:"sha"`
 	URL        string        `json:"url,omitempty"`
 	Message    string        `json:"message"`
+	Body       string        `json:"body,omitempty"`
 	Author     *CommitAuthor `json:"author,omitempty"`
 	CommitDate string        `json:"commitDate,omitempty"`
+	// References are the resolved issue references found in Message and Body.
+	References []IssueReference `json:"references,omitempty"`
 }
 
 // CommitURL builds a GitHub commit URL from a repository URL and SHA.

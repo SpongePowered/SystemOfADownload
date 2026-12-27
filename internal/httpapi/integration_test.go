@@ -9,62 +9,20 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spongepowered/systemofadownload/api"
 	"github.com/spongepowered/systemofadownload/internal/app"
 	"github.com/spongepowered/systemofadownload/internal/httpapi"
 	"github.com/spongepowered/systemofadownload/internal/repository"
 	"github.com/spongepowered/systemofadownload/internal/testutil"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// setupTestServer creates a PostgreSQL testcontainer, applies the schema,
+// setupTestServer creates a fresh PostgreSQL database with the schema applied
 // and returns an httptest.Server wired to the full application stack.
 func setupTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	ctx := t.Context()
 
-	pgContainer, err := postgres.Run(ctx,
-		"postgres:16-alpine",
-		postgres.WithDatabase("testdb"),
-		postgres.WithUsername("testuser"),
-		postgres.WithPassword("testpass"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(30*time.Second),
-		),
-	)
-	if err != nil {
-		t.Fatalf("failed to start postgres container: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := pgContainer.Terminate(ctx); err != nil {
-			t.Logf("failed to terminate postgres container: %v", err)
-		}
-	})
-
-	connStr, err := pgContainer.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatalf("failed to get connection string: %v", err)
-	}
-
-	pool, err := pgxpool.New(ctx, connStr)
-	if err != nil {
-		t.Fatalf("failed to create connection pool: %v", err)
-	}
-	t.Cleanup(func() { pool.Close() })
-
-	// Apply schema
-	if _, err := pool.Exec(ctx, testutil.DBSchema(t)); err != nil {
-		t.Fatalf("failed to apply schema: %v", err)
-	}
-
-	repo := repository.NewRepository(pool)
+	repo := repository.NewRepository(testutil.NewPool(t))
 	service := app.NewService(repo)
 	handler := httpapi.NewHandler(service, nil, nil)
 	apiHandler := api.NewStrictHandler(handler, nil)
