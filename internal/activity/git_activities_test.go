@@ -3,6 +3,7 @@ package activity_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -123,4 +124,106 @@ func TestGitActivities_CommitText(t *testing.T) {
 			t.Errorf("details (-want +got):\n%s", diff)
 		}
 	})
+}
+
+// partialCache is a git cache that holds some repositories and some commits.
+// A clone or fetch brings in the commits listed in upstream. Calling any other
+// method of the embedded nil interface panics.
+type partialCache struct {
+	gitcache.RepoReader
+	cloned     map[string]bool // by repository URL
+	commits    map[string]bool // by SHA
+	upstream   []string
+	networkErr error
+	network    *int // clones and fetches made
+}
+
+func (c *partialCache) ResolveRepo(_ context.Context, repoURL string) (string, error) {
+	if !c.cloned[repoURL] {
+		return "", errors.New("repo not cloned: " + repoURL)
+	}
+	return "handle:" + repoURL, nil
+}
+
+func (c *partialCache) EnsureCloned(_ context.Context, repoURL string) (string, error) {
+	*c.network++
+	if c.networkErr != nil {
+		return "", c.networkErr
+	}
+	c.cloned[repoURL] = true
+	for _, sha := range c.upstream {
+		c.commits[sha] = true
+	}
+	return "handle:" + repoURL, nil
+}
+
+func (c *partialCache) GetCommitDetails(_ context.Context, _, sha string) (*gitcache.CommitDetails, error) {
+	if !c.commits[sha] {
+		return nil, errors.New("object not found")
+	}
+	return &gitcache.CommitDetails{Sha: sha}, nil
+}
+
+func TestGitActivities_ResolveRepo(t *testing.T) {
+	t.Parallel()
+
+	const repoURL = "https://github.com/SpongePowered/SpongeCommon.git"
+
+	tests := []struct {
+		name        string
+		cloned      bool
+		have        []string // commits in the clone
+		upstream    []string // commits a clone or fetch brings in
+		networkErr  error
+		ask         []string
+		wantNetwork int
+		wantErr     bool
+	}{
+		{name: "clone holds every commit: no network", cloned: true, have: []string{"a", "b"}, ask: []string{"a", "b"}, wantNetwork: 0},
+		{name: "clone present and no commit asked for: no network", cloned: true, wantNetwork: 0},
+		{name: "empty SHAs are not looked for", cloned: true, ask: []string{"", ""}, wantNetwork: 0},
+		{name: "missing clone is cloned", cloned: false, upstream: []string{"a", "b"}, ask: []string{"a", "b"}, wantNetwork: 1},
+		{name: "missing clone is cloned even with no commit asked for", cloned: false, wantNetwork: 1},
+		{name: "clone that lacks a commit is fetched once", cloned: true, have: []string{"a"}, upstream: []string{"b"}, ask: []string{"a", "b"}, wantNetwork: 1},
+		{name: "commit gone upstream: fetched once, path still returned", cloned: true, have: []string{"a"}, ask: []string{"a", "gone"}, wantNetwork: 1},
+		{name: "clone fails", cloned: false, networkErr: errors.New("could not resolve host"), ask: []string{"a"}, wantNetwork: 1, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			network := 0
+			cache := &partialCache{
+				cloned:     map[string]bool{repoURL: tt.cloned},
+				commits:    map[string]bool{},
+				upstream:   tt.upstream,
+				networkErr: tt.networkErr,
+				network:    &network,
+			}
+			for _, sha := range tt.have {
+				cache.commits[sha] = true
+			}
+
+			a := &activity.GitActivities{Cache: cache}
+			got, err := a.ResolveRepo(t.Context(), activity.ResolveRepoInput{RepoURL: repoURL, Commits: tt.ask})
+
+			if network != tt.wantNetwork {
+				t.Errorf("clones and fetches: got %d, want %d", network, tt.wantNetwork)
+			}
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("expected an error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			want := &activity.EnsureRepoClonedOutput{LocalPath: "handle:" + repoURL}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("output (-want +got):\n%s", diff)
+			}
+		})
+	}
 }

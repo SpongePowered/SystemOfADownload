@@ -708,6 +708,13 @@ func TestChangelogAlignment(t *testing.T) {
 					h.dropChangelogs()
 					h.execute(forceChangelog, nil)
 					h.assertChangelogs("force changelog", tt.want)
+
+					// A worker whose git cache is new. A recompute runs no
+					// enrichment, so nothing has cloned the repositories there.
+					h.git = &activity.GitActivities{Cache: backend.new(shortTempDir(t))}
+					h.dropChangelogs()
+					h.execute(forceChangelog, nil)
+					h.assertChangelogs("force changelog on an empty git cache", tt.want)
 				})
 
 				// One sync per build, as in steady state: the new build is ordered

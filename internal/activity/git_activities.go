@@ -37,12 +37,38 @@ func (a *GitActivities) EnsureRepoCloned(ctx context.Context, input EnsureRepoCl
 // ResolveRepoInput is the input for ResolveRepo.
 type ResolveRepoInput struct {
 	RepoURL string
+	// Commits are the commits the caller is about to read. The repository is
+	// fetched when its clone lacks one of them. Empty asks for no check.
+	Commits []string
 }
 
-// ResolveRepo returns the path to an already-cloned repo without fetching.
-// Use for read-only operations when the repo is known to be up-to-date.
+// ResolveRepo returns the path to a cloned repo. With the clone in place and
+// every commit asked for in it, it makes no network call.
+//
+// Otherwise it clones the repository, or fetches it. Enrichment is the only
+// other step that clones, and a changelog recompute runs none: on a worker
+// with a new cache, or one that has fallen behind, the changelog of every
+// submodule that was never cloned there would be left out without a trace.
 func (a *GitActivities) ResolveRepo(ctx context.Context, input ResolveRepoInput) (*EnsureRepoClonedOutput, error) {
 	path, err := a.Cache.ResolveRepo(ctx, input.RepoURL)
+	if err == nil {
+		complete := true
+		for _, sha := range input.Commits {
+			if sha == "" {
+				continue
+			}
+			if _, readErr := a.Cache.GetCommitDetails(ctx, path, sha); readErr != nil {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			return &EnsureRepoClonedOutput{LocalPath: path}, nil
+		}
+	}
+	// A commit that no fetch brings back (it was removed upstream) is the
+	// caller's to report when it reads it.
+	path, err = a.Cache.EnsureCloned(ctx, input.RepoURL)
 	if err != nil {
 		return nil, err
 	}

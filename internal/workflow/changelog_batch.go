@@ -587,6 +587,8 @@ func resolveSubmodulePointers(
 		RepoURL: side.repoURL,
 	}).Get(ctx, &cloneOut)
 	if err != nil {
+		workflow.GetLogger(ctx).Warn("submodule pointers not read: repository unavailable",
+			"repository", side.repoURL, "sha", side.sha, "error", err)
 		return nil
 	}
 
@@ -638,12 +640,19 @@ func computeSubmoduleChangelogs(
 			continue // no change or new submodule
 		}
 
-		// Resolve submodule repo path (already cloned during enrichment)
+		// Resolve the submodule repo. Enrichment usually cloned it already;
+		// the activity clones or fetches it when this worker's cache has not
+		// got the two commits. Only submodule repositories are asked for
+		// commits: whether a build's own commit is fetched again is decided
+		// by enrichment, which retries a missing one at most once an hour.
 		var subClone activity.EnsureRepoClonedOutput
 		err := workflow.ExecuteLocalActivity(localCtx, gitActs.ResolveRepo, activity.ResolveRepoInput{
 			RepoURL: sub.URL,
+			Commits: []string{prevSHA, sub.Sha},
 		}).Get(ctx, &subClone)
 		if err != nil {
+			workflow.GetLogger(ctx).Warn("submodule changelog left out: repository unavailable",
+				"repository", sub.URL, "from", prevSHA, "to", sub.Sha, "error", err)
 			continue
 		}
 
@@ -653,7 +662,12 @@ func computeSubmoduleChangelogs(
 			FromSHA:  prevSHA,
 			ToSHA:    sub.Sha,
 		}).Get(ctx, &changelogOut)
-		if err != nil || len(changelogOut.Commits) == 0 {
+		if err != nil {
+			workflow.GetLogger(ctx).Warn("submodule changelog left out: commits could not be read",
+				"repository", sub.URL, "from", prevSHA, "to", sub.Sha, "error", err)
+			continue
+		}
+		if len(changelogOut.Commits) == 0 {
 			continue
 		}
 
