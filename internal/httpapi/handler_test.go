@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/jackc/pgx/v5"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
@@ -836,6 +837,81 @@ func TestGetVersionInfo(t *testing.T) {
 		}
 		if *subs[0].Link != "https://github.com/SpongePowered/SpongeAPI/commit/sub111" {
 			t.Errorf("expected sub commit link to SpongeAPI commit URL, got %s", *subs[0].Link)
+		}
+	})
+
+	t.Run("lists a bump's submodule commits on the entry that made it", func(t *testing.T) {
+		q.versions[14] = db.ArtifactVersion{
+			ID: 14, ArtifactID: 1, Version: "1.12.2-7.7.0", SortOrder: 103, Recommended: false,
+			CommitBody: []byte(`{
+				"sha":"main1",
+				"repository":"https://github.com/SpongePowered/SpongeVanilla",
+				"changelog":{
+					"previousVersion":"eee555",
+					"commits":[
+						{"sha":"main1","message":"feat: main only"},
+						{"sha":"bump1","message":"chore: bump SpongeCommon","submoduleChangelogs":{
+							"https://github.com/SpongePowered/SpongeCommon.git":{"previousVersion":"c0","commits":[
+								{"sha":"c1","message":"chore: bump SpongeAPI","submoduleChangelogs":{
+									"https://github.com/SpongePowered/SpongeAPI.git":{"previousVersion":"a0","commits":[
+										{"sha":"a1","message":"feat: new event"}
+									]}
+								}}
+							]}
+						}}
+					],
+					"submoduleChangelogs":{
+						"https://github.com/SpongePowered/SpongeCommon.git":{"previousVersion":"c0","commits":[
+							{"sha":"c9","message":"fix: resolved in a merge"}
+						]}
+					}
+				}
+			}`),
+		}
+		q.tags[14] = []db.ArtifactVersionedTag{}
+		q.assets[14] = []db.ArtifactVersionedAsset{}
+
+		resp, err := handler.GetVersionInfo(ctx, api.GetVersionInfoRequestObject{
+			GroupID: "org.spongepowered", ArtifactID: "spongevanilla", VersionID: "1.12.2-7.7.0",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		r, ok := resp.(api.GetVersionInfo200JSONResponse)
+		if !ok {
+			t.Fatalf("expected 200, got %T", resp)
+		}
+
+		// Each commit as "sha", its submodule commits after it as "<sha> > <sub sha>".
+		var tree func(prefix string, commits *[]api.Commit) []string
+		tree = func(prefix string, commits *[]api.Commit) []string {
+			if commits == nil {
+				return nil
+			}
+			var out []string
+			for _, c := range *commits {
+				out = append(out, prefix+*c.Sha+" "+*c.Link)
+				out = append(out, tree(prefix+*c.Sha+" > ", c.SubmoduleCommits)...)
+			}
+			return out
+		}
+		var got []string
+		for _, entry := range *r.Commit.Commits {
+			if entry.Commit.SubmoduleCommits != nil {
+				t.Errorf("%s: submodule commits on the entry's commit, want them on the entry", *entry.Commit.Sha)
+			}
+			got = append(got, *entry.Commit.Sha)
+			got = append(got, tree(*entry.Commit.Sha+" > ", entry.SubmoduleCommits)...)
+		}
+		want := []string{
+			"main1",
+			"main1 > c9 https://github.com/SpongePowered/SpongeCommon/commit/c9",
+			"bump1",
+			"bump1 > c1 https://github.com/SpongePowered/SpongeCommon/commit/c1",
+			"bump1 > c1 > a1 https://github.com/SpongePowered/SpongeAPI/commit/a1",
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("submodule commits mismatch (-want +got):\n%s", diff)
 		}
 	})
 

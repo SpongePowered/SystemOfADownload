@@ -23,6 +23,9 @@ type CommitEntry struct {
 	// message. They are rebuilt from the server's allowlist, not trusted from
 	// stored data.
 	References []domain.IssueLink
+	// Submodules are the submodule commits this commit brought in by moving
+	// a submodule pointer.
+	Submodules []SubmoduleChangelog
 }
 
 // deduplicateCommitBody applies the SPA's deduplication logic:

@@ -20,7 +20,7 @@ type fixedRepoReader struct {
 	commits []gitcache.CommitDetails
 }
 
-func (r fixedRepoReader) ComputeChangelog(context.Context, string, string, string) ([]gitcache.CommitDetails, bool, error) {
+func (r fixedRepoReader) ComputeChangelog(context.Context, string, string, string, ...string) ([]gitcache.CommitDetails, bool, error) {
 	return r.commits, false, nil
 }
 

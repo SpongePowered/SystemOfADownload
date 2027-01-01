@@ -454,6 +454,9 @@ func collectGithubChangelogReferences(
 			repoURL = "https://github.com/" + owner + "/" + repo
 		}
 		appendGithubAuthorReference(references, commit.Author, repoURL, commit.Sha)
+		for submoduleURL, submoduleChangelog := range commit.SubmoduleChangelogs {
+			collectGithubChangelogReferences(references, submoduleChangelog, submoduleURL)
+		}
 	}
 	for submoduleURL, submoduleChangelog := range changelog.SubmoduleChangelogs {
 		collectGithubChangelogReferences(references, submoduleChangelog, submoduleURL)

@@ -29,5 +29,16 @@ type RepoReader interface {
 
 	// ComputeChangelog returns commits between fromSHA (exclusive) and toSHA
 	// (inclusive), in reverse chronological order, capped at MaxChangelogCommits.
-	ComputeChangelog(ctx context.Context, repoHandle string, fromSHA, toSHA string) (commits []CommitDetails, truncated bool, err error)
+	// Commits reachable from any of exclude are left out as well.
+	ComputeChangelog(
+		ctx context.Context,
+		repoHandle string,
+		fromSHA, toSHA string,
+		exclude ...string,
+	) (commits []CommitDetails, truncated bool, err error)
+
+	// ListSubmoduleBumps returns the submodule pointer moves made by the
+	// commits between fromSHA (exclusive) and toSHA (inclusive), newest
+	// first, a merge's against its first parent.
+	ListSubmoduleBumps(ctx context.Context, repoHandle string, fromSHA, toSHA string) ([]SubmoduleBump, error)
 }

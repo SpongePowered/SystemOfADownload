@@ -83,6 +83,17 @@ func TestResolveGitHubAuthorsBatchUsesPersistentCacheAndLocksVersion(t *testing.
 					Name:  "Cached Author",
 					Email: "cached@example.com",
 				},
+				SubmoduleChangelogs: map[string]*domain.Changelog{
+					"https://github.com/SpongePowered/SpongeCommon": {
+						Commits: []domain.CommitSummary{{
+							Sha: "bumped-sha",
+							Author: &domain.CommitAuthor{
+								Name:  "Bump Author",
+								Email: "456+bump-user@users.noreply.github.com",
+							},
+						}},
+					},
+				},
 			}},
 			SubmoduleChangelogs: map[string]*domain.Changelog{
 				"https://github.com/SpongePowered/SpongeAPI": {
@@ -126,7 +137,9 @@ func TestResolveGitHubAuthorsBatchUsesPersistentCacheAndLocksVersion(t *testing.
 				return false
 			}
 			nested := updated.Changelog.SubmoduleChangelogs["https://github.com/SpongePowered/SpongeAPI"]
+			bumped := updated.Changelog.Commits[0].SubmoduleChangelogs["https://github.com/SpongePowered/SpongeCommon"]
 			return updated.Author.GitHubUsername == "cached-user" &&
+				bumped.Commits[0].Author.GitHubUsername == "bump-user" &&
 				updated.Changelog.Commits[0].Author.GitHubUsername == "cached-user" &&
 				nested.Commits[0].Author.GitHubUsername == "noreply-user" &&
 				updated.AuthorResolution != nil &&

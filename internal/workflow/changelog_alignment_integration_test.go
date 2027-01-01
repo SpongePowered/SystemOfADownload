@@ -83,14 +83,17 @@ func shortTempDir(t *testing.T) string {
 	return dir
 }
 
-// fixture is a main repository (the artifact's registered repository) and a
-// second repository that main embeds as the submodule "sub".
+// fixture is a main repository (the artifact's registered repository), a
+// second repository that main embeds as the submodule "sub", and a third that
+// sub embeds as the submodule "api".
 type fixture struct {
 	t       *testing.T
 	main    string
 	sub     string
+	api     string
 	mainURL string
 	subURL  string
+	apiURL  string
 	config  string
 	clock   time.Time
 	// shas maps a build's version to the commit it was built from.
@@ -108,8 +111,10 @@ func newFixture(t *testing.T) *fixture {
 		t:       t,
 		main:    filepath.Join(dir, "main"),
 		sub:     filepath.Join(dir, "sub"),
+		api:     filepath.Join(dir, "api"),
 		mainURL: fixtureHost + filepath.ToSlash(rel) + "/main",
 		subURL:  fixtureHost + filepath.ToSlash(rel) + "/sub",
+		apiURL:  fixtureHost + filepath.ToSlash(rel) + "/api",
 		config:  filepath.Join(dir, "gitconfig"),
 		clock:   time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		shas:    make(map[string]string),
@@ -117,7 +122,7 @@ func newFixture(t *testing.T) *fixture {
 	if err := os.WriteFile(fx.config, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, repo := range []string{fx.main, fx.sub} {
+	for _, repo := range []string{fx.main, fx.sub, fx.api} {
 		if err := os.MkdirAll(repo, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -170,13 +175,24 @@ func (fx *fixture) build(version string) {
 // pinSub commits the sub repository's current commit as main's submodule pointer.
 func (fx *fixture) pinSub(subject string) {
 	fx.t.Helper()
-	modules := "[submodule \"sub\"]\n\tpath = sub\n\turl = " + fx.subURL + "\n"
-	if err := os.WriteFile(filepath.Join(fx.main, ".gitmodules"), []byte(modules), 0o644); err != nil {
+	fx.pin(fx.main, fx.sub, fx.subURL, "sub", subject)
+}
+
+// pinAPI commits the api repository's current commit as sub's submodule pointer.
+func (fx *fixture) pinAPI(subject string) {
+	fx.t.Helper()
+	fx.pin(fx.sub, fx.api, fx.apiURL, "api", subject)
+}
+
+func (fx *fixture) pin(repo, sub, subURL, name, subject string) {
+	fx.t.Helper()
+	modules := "[submodule \"" + name + "\"]\n\tpath = " + name + "\n\turl = " + subURL + "\n"
+	if err := os.WriteFile(filepath.Join(repo, ".gitmodules"), []byte(modules), 0o644); err != nil {
 		fx.t.Fatal(err)
 	}
-	fx.git(fx.main, "add", ".gitmodules")
-	fx.git(fx.main, "update-index", "--add", "--cacheinfo", "160000,"+fx.git(fx.sub, "rev-parse", "HEAD")+",sub")
-	fx.git(fx.main, "commit", "--quiet", "-m", subject)
+	fx.git(repo, "add", ".gitmodules")
+	fx.git(repo, "update-index", "--add", "--cacheinfo", "160000,"+fx.git(sub, "rev-parse", "HEAD")+","+name)
+	fx.git(repo, "commit", "--quiet", "-m", subject)
 }
 
 // mergeUp merges each branch into the next one, the way a fix travels from the
@@ -226,7 +242,8 @@ type changelog struct {
 	// Against is the version of the build whose commit the changelog starts after.
 	Against string
 	// Commits are the commit messages, newest first: the subject, then a blank
-	// line and the body when the commit has one.
+	// line and the body when the commit has one. The submodule commits a
+	// commit brought in follow it, each prefixed with "<submodule>> ".
 	Commits []string
 	// Submodules maps a submodule's name to its commit messages, newest first.
 	Submodules map[string][]string
@@ -460,12 +477,16 @@ func (h *harness) dropChangelogs() {
 	}
 }
 
-func messages(commits []domain.CommitSummary) []string {
-	out := make([]string, len(commits))
-	for i, c := range commits {
-		out[i] = c.Message
+func messages(commits []domain.CommitSummary, prefix string) []string {
+	var out []string
+	for _, c := range commits {
+		message := c.Message
 		if c.Body != "" {
-			out[i] += "\n\n" + c.Body
+			message += "\n\n" + c.Body
+		}
+		out = append(out, prefix+message)
+		for _, repoURL := range slices.Sorted(maps.Keys(c.SubmoduleChangelogs)) {
+			out = append(out, messages(c.SubmoduleChangelogs[repoURL].Commits, prefix+path.Base(repoURL)+"> ")...)
 		}
 	}
 	return out
@@ -501,12 +522,12 @@ func (h *harness) assertChangelogs(step string, want map[string]changelog) {
 			if entry.Against == "" {
 				entry.Against = "commit " + info.Changelog.PreviousVersion
 			}
-			entry.Commits = messages(info.Changelog.Commits)
+			entry.Commits = messages(info.Changelog.Commits, "")
 			for repoURL, sub := range info.Changelog.SubmoduleChangelogs {
 				if entry.Submodules == nil {
 					entry.Submodules = make(map[string][]string)
 				}
-				entry.Submodules[path.Base(repoURL)] = messages(sub.Commits)
+				entry.Submodules[path.Base(repoURL)] = messages(sub.Commits, "")
 			}
 		}
 		got[version] = entry
@@ -674,16 +695,120 @@ func TestChangelogAlignment(t *testing.T) {
 			want: map[string]changelog{
 				"1.0.0-RC2": {Against: "1.0.0-RC1", Commits: []string{"feat: two"}},
 				"1.0.0-RC3": {
-					Against:    "1.0.0-RC2",
-					Commits:    []string{"chore: bump submodule to three"},
-					Submodules: map[string][]string{"sub": {"sub: three", "sub: two\n\n" + paragraphs}},
+					Against: "1.0.0-RC2",
+					Commits: []string{"chore: bump submodule to three", "sub> sub: three", "sub> sub: two\n\n" + paragraphs},
 				},
 				"1.0.0-RC4": {
-					Against:    "1.0.0-RC3",
-					Commits:    []string{"feat: four\n\n" + paragraphs, "chore: bump submodule to four"},
-					Submodules: map[string][]string{"sub": {"sub: four\n\n" + longBodyCut}},
+					Against: "1.0.0-RC3",
+					Commits: []string{
+						"feat: four\n\n" + paragraphs, "chore: bump submodule to four", "sub> sub: four\n\n" + longBodyCut,
+					},
 				},
 				"1.0.0-RC5": {Against: "1.0.0-RC4", Commits: []string{"feat: five"}},
+			},
+		},
+		{
+			// Each bump lists the commits it brought in under the commit that
+			// made it, down through the submodule's own submodule.
+			name: "nested submodule bumps",
+			history: func(fx *fixture) {
+				fx.commit(fx.api, "api: one")
+				fx.pinAPI("sub: add api")
+				fx.pinSub("chore: add submodule")
+				fx.build("1.0.0-RC1")
+
+				fx.commit(fx.api, "api: two", "api: three")
+				fx.pinAPI("sub: bump api to three")
+				fx.pinSub("chore: bump sub to api three")
+				fx.commit(fx.sub, "sub: unrelated")
+				fx.pinSub("chore: bump sub again")
+				fx.commit(fx.main, "feat: main only")
+				fx.build("1.0.0-RC2")
+
+				fx.commit(fx.api, "api: four")
+				fx.pinAPI("sub: bump api to four")
+				fx.pinSub("chore: bump sub to api four")
+				fx.build("1.0.0-RC3")
+			},
+			order: []string{"1.0.0-RC1", "1.0.0-RC2", "1.0.0-RC3"},
+			want: map[string]changelog{
+				"1.0.0-RC2": {
+					Against: "1.0.0-RC1",
+					Commits: []string{
+						"feat: main only",
+						"chore: bump sub again",
+						"sub> sub: unrelated",
+						"chore: bump sub to api three",
+						"sub> sub: bump api to three",
+						"sub> api> api: three",
+						"sub> api> api: two",
+					},
+				},
+				"1.0.0-RC3": {
+					Against: "1.0.0-RC2",
+					Commits: []string{"chore: bump sub to api four", "sub> sub: bump api to four", "sub> api> api: four"},
+				},
+			},
+		},
+		{
+			// Sponge moves a submodule pointer in the merge that brings a branch
+			// up as often as in a commit of its own. A merge lists the commits
+			// its move brought in, less those the merged branch's own bump lists.
+			name: "submodule pointer moved by a merge",
+			history: func(fx *fixture) {
+				fx.commit(fx.sub, "sub: one")
+				fx.pinSub("chore: add submodule")
+				fx.build("1.0.0-RC1")
+
+				fx.git(fx.main, "checkout", "--quiet", "-b", "side")
+				fx.commit(fx.main, "feat: side")
+				fx.commit(fx.sub, "sub: two")
+				fx.pinSub("chore: bump sub on side")
+				fx.git(fx.main, "checkout", "--quiet", "main")
+				fx.commit(fx.sub, "sub: three")
+				fx.git(fx.main, "merge", "--quiet", "--no-ff", "--no-commit", "side")
+				fx.pinSub(mergeSubject)
+				fx.build("1.0.0-RC2")
+			},
+			order: []string{"1.0.0-RC1", "1.0.0-RC2"},
+			want: map[string]changelog{
+				"1.0.0-RC2": {
+					Against: "1.0.0-RC1",
+					Commits: []string{mergeSubject, "sub> sub: three", "chore: bump sub on side", "sub> sub: two", "feat: side"},
+				},
+			},
+		},
+		{
+			// The previous build is on the maintenance line. The new line's merge
+			// brings that line's submodule work up, and the previous build
+			// already shipped it, so the merge lists only what is new.
+			name: "merge repeats no submodule commits the previous build had",
+			history: func(fx *fixture) {
+				fx.commit(fx.sub, "sub: one")
+				fx.pinSub("chore: add submodule")
+				fx.git(fx.main, "branch", "next")
+				fx.git(fx.sub, "branch", "next")
+
+				fx.commit(fx.sub, "sub: fix")
+				fx.pinSub("chore: bump sub with fix")
+				fx.build("1.0.0-RC1")
+
+				fx.git(fx.sub, "checkout", "--quiet", "next")
+				fx.git(fx.main, "checkout", "--quiet", "next")
+				fx.commit(fx.sub, "sub: next feature")
+				fx.pinSub("chore: bump sub for next")
+				fx.git(fx.sub, "merge", "--quiet", "--no-ff", "-m", mergeSubject, "main")
+				// Both lines moved the pointer; the merge resolves it to sub's merge.
+				fx.git(fx.main, "merge", "--quiet", "-s", "ours", "--no-ff", "--no-commit", "main")
+				fx.pinSub(mergeSubject)
+				fx.build("2.0.0-RC2")
+			},
+			order: []string{"1.0.0-RC1", "2.0.0-RC2"},
+			want: map[string]changelog{
+				"2.0.0-RC2": {
+					Against: "1.0.0-RC1",
+					Commits: []string{mergeSubject, "sub> " + mergeSubject, "chore: bump sub for next", "sub> sub: next feature"},
+				},
 			},
 		},
 	}

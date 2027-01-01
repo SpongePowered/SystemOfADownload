@@ -150,6 +150,37 @@ func TestDownloadsChangelogExpandControls(t *testing.T) {
 			},
 		},
 		{
+			name: "a bump's submodule commits nest under it, down to the submodule's own submodule",
+			info: domain.CommitInfo{
+				Sha: "head", Repository: "https://github.com/SpongePowered/SpongeVanilla", EnrichedAt: "2026-12-18T00:00:00Z",
+				Message: "Fix thing",
+				Changelog: &domain.Changelog{
+					Commits: []domain.CommitSummary{
+						{Sha: "head", Message: "Fix thing", Body: "Head body"},
+						{Sha: "bump", Message: "Bump SpongeCommon", SubmoduleChangelogs: map[string]*domain.Changelog{
+							"https://github.com/SpongePowered/SpongeCommon": {Commits: []domain.CommitSummary{
+								{Sha: "c1", Message: "Bump SpongeAPI", Body: "Common bump body", SubmoduleChangelogs: map[string]*domain.Changelog{
+									"https://github.com/SpongePowered/SpongeAPI": {Commits: []domain.CommitSummary{
+										{Sha: "a1", Message: "API change", Body: "API body"},
+									}},
+								}},
+							}},
+						}},
+						{Sha: "older", Message: "Older", Body: "Older body"},
+					},
+					// Only the nested submodule has commits no bump claims.
+					SubmoduleChangelogs: map[string]*domain.Changelog{
+						"https://github.com/SpongePowered/SpongeCommon": {SubmoduleChangelogs: map[string]*domain.Changelog{
+							"https://github.com/SpongePowered/SpongeAPI": {Commits: []domain.CommitSummary{
+								{Sha: "a9", Message: "Merged API change", Body: "Leftover body"},
+							}},
+						}},
+					},
+				},
+			},
+			wantBodies: []string{"Head body", "Common bump body", "API body", "Older body", "Leftover body"},
+		},
+		{
 			name: "the show-more link counts the commits beyond the first five",
 			info: withChangelog(
 				domain.CommitSummary{Sha: "head", Message: "Fix thing"},

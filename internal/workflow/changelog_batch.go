@@ -1,7 +1,9 @@
 package workflow
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
@@ -287,8 +289,8 @@ func changelogVersionWork(ctx workflow.Context, input ChangelogVersionInput) err
 
 	// Step 4: Compute main repo changelog
 	var mainCommits []domain.CommitSummary
+	var cloneOut activity.EnsureRepoClonedOutput
 	if sameRepo {
-		var cloneOut activity.EnsureRepoClonedOutput
 		err = workflow.ExecuteLocalActivity(localCtx, gitActs.ResolveRepo, activity.ResolveRepoInput{
 			RepoURL: currentRepo,
 		}).Get(ctx, &cloneOut)
@@ -333,6 +335,17 @@ func changelogVersionWork(ctx workflow.Context, input ChangelogVersionInput) err
 			submoduleSide{repoURL: currentRepo, sha: input.CommitSha},
 			0,
 		)
+		// Each commit that moved a submodule pointer carries the commits it
+		// brought in; the per-build submodule changelogs keep the rest.
+		if len(mainCommits) > 0 &&
+			workflow.GetVersion(ctx, "submodule-bumps-per-commit", workflow.DefaultVersion, 1) == 1 {
+			budget := &bumpBudget{commits: maxBumpCommits, bodyBytes: bumpBodyBudget}
+			prevPointers := pointersByURL(resolveSubmodulePointers(ctx, localCtx, gitActs,
+				submoduleSide{repoURL: prevRepo, sha: prevResult.CommitInfo.Sha}))
+			attachSubmoduleBumps(ctx, localCtx, gitActs, mainCommits, cloneOut.LocalPath,
+				prevResult.CommitInfo.Sha, input.CommitSha, prevPointers, budget, 0)
+			subChangelogs = withoutBumpedCommits(subChangelogs, mainCommits)
+		}
 	}
 
 	// Step 6: Build and store changelog on the enriched commit
@@ -689,6 +702,193 @@ func computeSubmoduleChangelogs(
 		return nil
 	}
 	return result
+}
+
+// maxBumpCommits and bumpBodyBudget bound what the per-commit submodule
+// changelogs add to the one payload StoreChangelog receives, which has to stay
+// under Temporal's 2 MB limit. A bump past the commit bound is left out and its
+// commits stay in the per-build submodule changelog; a body past the byte
+// budget is dropped.
+const (
+	maxBumpCommits = 1000
+	bumpBodyBudget = 256 << 10
+)
+
+type bumpBudget struct {
+	commits   int
+	bodyBytes int
+}
+
+// attachSubmoduleBumps gives each of commits that moved a submodule pointer
+// between from and to, in the repository at repoPath, the submodule commits it
+// brought in, and gives those their own submodule bumps in turn. A merge gets
+// only the commits no other commit's bump lists: when the merged branch made
+// the bump itself, the merge's move against its first parent repeats it.
+//
+// prevPointers maps a submodule's URL to the pointer the previous build pinned
+// in this repository. As in the main changelog, commits the previous build
+// already had are left out: a merge that brings a maintenance branch up would
+// otherwise list again the submodule commits that branch's builds shipped.
+func attachSubmoduleBumps(
+	ctx workflow.Context,
+	localCtx workflow.Context,
+	gitActs *activity.GitActivities,
+	commits []domain.CommitSummary,
+	repoPath, from, to string,
+	prevPointers map[string]string,
+	budget *bumpBudget,
+	depth int,
+) {
+	if depth >= maxSubmoduleDepth {
+		return
+	}
+	var bumpsOut activity.ListSubmoduleBumpsOutput
+	err := workflow.ExecuteLocalActivity(localCtx, gitActs.ListSubmoduleBumps, activity.ListSubmoduleBumpsInput{
+		RepoPath: repoPath,
+		FromSHA:  from,
+		ToSHA:    to,
+	}).Get(ctx, &bumpsOut)
+	if err != nil {
+		workflow.GetLogger(ctx).Warn("submodule bumps left out: pointer moves could not be read",
+			"from", from, "to", to, "error", err)
+		return
+	}
+
+	byCommit := make(map[string]*domain.CommitSummary, len(commits))
+	for i := range commits {
+		byCommit[commits[i].Sha] = &commits[i]
+	}
+	// Merges go last, so the bumps they repeat are already claimed.
+	bumps := slices.Concat(
+		slices.DeleteFunc(slices.Clone(bumpsOut.Bumps), func(b activity.SubmoduleBumpOutput) bool { return b.Merge }),
+		slices.DeleteFunc(slices.Clone(bumpsOut.Bumps), func(b activity.SubmoduleBumpOutput) bool { return !b.Merge }),
+	)
+	claimed := make(map[string]map[string]bool)
+	nestedPrevPointers := make(map[string]map[string]string)
+	for _, bump := range bumps {
+		commit := byCommit[bump.Commit]
+		if commit == nil {
+			continue // past the changelog's commit cap
+		}
+		var exclude []string
+		if prevPointer := prevPointers[bump.URL]; prevPointer != "" {
+			exclude = []string{prevPointer}
+		}
+
+		var subClone activity.EnsureRepoClonedOutput
+		err := workflow.ExecuteLocalActivity(localCtx, gitActs.ResolveRepo, activity.ResolveRepoInput{
+			RepoURL: bump.URL,
+			Commits: append([]string{bump.From, bump.To}, exclude...),
+		}).Get(ctx, &subClone)
+		if err != nil {
+			workflow.GetLogger(ctx).Warn("submodule bump left out: repository unavailable",
+				"repository", bump.URL, "commit", bump.Commit, "error", err)
+			continue
+		}
+		var changelogOut activity.ComputeChangelogOutput
+		err = workflow.ExecuteLocalActivity(localCtx, gitActs.ComputeChangelog, activity.ComputeChangelogInput{
+			RepoPath: subClone.LocalPath,
+			FromSHA:  bump.From,
+			ToSHA:    bump.To,
+			Exclude:  exclude,
+		}).Get(ctx, &changelogOut)
+		if err != nil {
+			workflow.GetLogger(ctx).Warn("submodule bump left out: commits could not be read",
+				"repository", bump.URL, "commit", bump.Commit, "error", err)
+			continue
+		}
+		subCommits := slices.DeleteFunc(toCommitSummaries(changelogOut.Commits, bump.URL), func(c domain.CommitSummary) bool {
+			return claimed[bump.URL][c.Sha]
+		})
+		if len(subCommits) == 0 {
+			continue // the pointer moved back, or a merge repeats a bump
+		}
+		if len(subCommits) > budget.commits {
+			workflow.GetLogger(ctx).Warn("submodule bumps left out: too many commits",
+				"repository", bump.URL, "commit", bump.Commit)
+			return
+		}
+		budget.commits -= len(subCommits)
+		if claimed[bump.URL] == nil {
+			claimed[bump.URL] = make(map[string]bool)
+		}
+		for _, c := range subCommits {
+			claimed[bump.URL][c.Sha] = true
+		}
+
+		for i := range subCommits {
+			if subCommits[i].Body == "" {
+				continue
+			}
+			encoded, err := json.Marshal(subCommits[i].Body)
+			if err != nil || len(encoded) > budget.bodyBytes {
+				subCommits[i].Body = ""
+				continue
+			}
+			budget.bodyBytes -= len(encoded)
+		}
+		nested, resolved := nestedPrevPointers[bump.URL]
+		if !resolved && len(exclude) > 0 {
+			nested = pointersByURL(resolveSubmodulePointers(ctx, localCtx, gitActs,
+				submoduleSide{repoURL: bump.URL, sha: exclude[0]}))
+			nestedPrevPointers[bump.URL] = nested
+		}
+		attachSubmoduleBumps(ctx, localCtx, gitActs, subCommits, subClone.LocalPath, bump.From, bump.To,
+			nested, budget, depth+1)
+
+		if commit.SubmoduleChangelogs == nil {
+			commit.SubmoduleChangelogs = make(map[string]*domain.Changelog)
+		}
+		commit.SubmoduleChangelogs[bump.URL] = &domain.Changelog{PreviousVersion: bump.From, Commits: subCommits}
+	}
+}
+
+func pointersByURL(refs []activity.SubmoduleRefOutput) map[string]string {
+	pointers := make(map[string]string, len(refs))
+	for _, ref := range refs {
+		pointers[ref.URL] = ref.Sha
+	}
+	return pointers
+}
+
+// withoutBumpedCommits removes from the per-build submodule changelogs, at
+// every depth, the commits a bump lists under the commit that made it, then
+// the changelogs left with nothing in them. What stays came in some other way,
+// such as a merge that resolved a pointer conflict.
+func withoutBumpedCommits(subs map[string]*domain.Changelog, commits []domain.CommitSummary) map[string]*domain.Changelog {
+	bumped := make(map[string]map[string]bool)
+	var collect func(commits []domain.CommitSummary)
+	collect = func(commits []domain.CommitSummary) {
+		for _, commit := range commits {
+			for repoURL, changelog := range commit.SubmoduleChangelogs {
+				if bumped[repoURL] == nil {
+					bumped[repoURL] = make(map[string]bool)
+				}
+				for _, sub := range changelog.Commits {
+					bumped[repoURL][sub.Sha] = true
+				}
+				collect(changelog.Commits)
+			}
+		}
+	}
+	collect(commits)
+	return pruneBumpedCommits(subs, bumped)
+}
+
+func pruneBumpedCommits(subs map[string]*domain.Changelog, bumped map[string]map[string]bool) map[string]*domain.Changelog {
+	for repoURL, changelog := range subs {
+		changelog.Commits = slices.DeleteFunc(changelog.Commits, func(c domain.CommitSummary) bool {
+			return bumped[repoURL][c.Sha]
+		})
+		changelog.SubmoduleChangelogs = pruneBumpedCommits(changelog.SubmoduleChangelogs, bumped)
+		if len(changelog.Commits) == 0 && len(changelog.SubmoduleChangelogs) == 0 {
+			delete(subs, repoURL)
+		}
+	}
+	if len(subs) == 0 {
+		return nil
+	}
+	return subs
 }
 
 func toCommitSummaries(commits []activity.ChangelogCommit, repoURL string) []domain.CommitSummary {

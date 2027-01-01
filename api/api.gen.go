@@ -151,6 +151,12 @@ type Commit struct {
 	// run for this version yet.
 	References *[]IssueReference `json:"references,omitempty"`
 	Sha        *string           `json:"sha,omitempty"`
+
+	// SubmoduleCommits The submodule commits this commit brought in by moving a
+	// submodule pointer, each with its own submodule commits. Set on
+	// commits inside a submoduleCommits list; a changelog entry's own
+	// commit lists them in the entry's submoduleCommits instead.
+	SubmoduleCommits *[]Commit `json:"submoduleCommits,omitempty"`
 }
 
 // Group defines model for Group.
@@ -203,7 +209,12 @@ type VersionInfo struct {
 	Assets *[]Asset `json:"assets,omitempty"`
 	Commit *struct {
 		Commits *[]struct {
-			Commit           *Commit   `json:"commit,omitempty"`
+			Commit *Commit `json:"commit,omitempty"`
+
+			// SubmoduleCommits The submodule commits this entry's commit brought in
+			// by moving a submodule pointer. The first entry also
+			// lists the build's submodule commits that no commit
+			// in the changelog claims.
 			SubmoduleCommits *[]Commit `json:"submoduleCommits,omitempty"`
 		} `json:"commits,omitempty"`
 	} `json:"commit,omitempty"`

@@ -215,7 +215,9 @@ func TestResolveIssueReferencesBatch(t *testing.T) {
 					Changelog: &domain.Changelog{
 						Commits: []domain.CommitSummary{
 							{Sha: "head", Message: "Fix thing. Fixes #182", CommitDate: in2022},
-							{Sha: "older", Message: "Bump (#200)", CommitDate: in2022},
+							{Sha: "older", Message: "Bump (#200)", CommitDate: in2022, SubmoduleChangelogs: map[string]*domain.Changelog{
+								spongeAPIURL: {Commits: []domain.CommitSummary{{Sha: "bumped", Message: "Bumped API (#7)", CommitDate: in2022}}},
+							}},
 							{Sha: "body", Message: "Subject", Body: "See SpongePowered/SpongeForge#9", CommitDate: in2022},
 						},
 						SubmoduleChangelogs: map[string]*domain.Changelog{
@@ -236,7 +238,7 @@ func TestResolveIssueReferencesBatch(t *testing.T) {
 				},
 			},
 			ids:           []int64{10},
-			wantOutput:    activity.ResolveIssueReferencesBatchOutput{VersionsStamped: 1, ReferencesStored: 7, Misses: 1},
+			wantOutput:    activity.ResolveIssueReferencesBatchOutput{VersionsStamped: 1, ReferencesStored: 8, Misses: 1},
 			wantRepoCalls: []string{"SpongePowered/Sponge", "SpongePowered/SpongeForge", "SpongePowered/SpongeAPI"},
 			check: func(t *testing.T, h *issueHarness) {
 				t.Helper()
@@ -247,6 +249,7 @@ func TestResolveIssueReferencesBatch(t *testing.T) {
 					"submodule":       {refStrings(got.Submodules[0].References), []string{"SpongePowered/SpongeAPI#7 pull API change"}},
 					"changelog first": {refStrings(got.Changelog.Commits[0].References), []string{"SpongePowered/Sponge#182 issue Crash on sleep"}},
 					"changelog miss":  {refStrings(got.Changelog.Commits[1].References), nil},
+					"changelog bump":  {refStrings(got.Changelog.Commits[1].SubmoduleChangelogs[spongeAPIURL].Commits[0].References), []string{"SpongePowered/SpongeAPI#7 pull API change"}},
 					"changelog body":  {refStrings(got.Changelog.Commits[2].References), []string{"SpongePowered/SpongeForge#9 pull Forge fix"}},
 					// The stored SpongeCommon.git URL resolves to today's Sponge.
 					"SpongeCommon submodule changelog": {refStrings(common.Commits[0].References), []string{"SpongePowered/Sponge#182 issue Crash on sleep"}},
@@ -256,7 +259,7 @@ func TestResolveIssueReferencesBatch(t *testing.T) {
 						t.Errorf("%s references mismatch (-want +got):\n%s", name, diff)
 					}
 				}
-				want := &domain.IssueResolution{Schema: domain.IssueResolutionSchema, References: 7}
+				want := &domain.IssueResolution{Schema: domain.IssueResolutionSchema, References: 8}
 				if got.IssueResolution == nil || got.IssueResolution.Schema != want.Schema || got.IssueResolution.References != want.References {
 					t.Errorf("IssueResolution = %+v, want schema %d with %d references", got.IssueResolution, want.Schema, want.References)
 				}

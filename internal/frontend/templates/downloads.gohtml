@@ -6,6 +6,32 @@
 */}}
 {{define "issue-refs"}}{{if .}}<span class="issue-refs">{{range .}}<a class="issue-ref" href="{{.URL}}"{{if .Title}} title="{{.Title}}"{{end}} target="_blank" rel="noopener noreferrer">{{.Label}}</a>{{end}}</span>{{end}}{{end}}
 
+{{define "submodules"}}{{range .}}
+<div class="submodule-changelog">
+  <h5>{{.Name}}</h5>
+  {{if .Commits}}
+  <ol class="commits submodule-commits">
+    {{range .Commits}}
+    <li class="commit">
+      {{if .Link}}<a href="{{.Link}}" target="_blank">{{.Message}}</a>
+      {{else}}{{.Message}}{{end}}
+      {{template "issue-refs" .References}}
+      {{if .HasBody}}
+      <details>
+        <summary class="ellipsis-btn">&hellip;</summary>
+        <pre class="commit-message">{{linkify .Body}}</pre>
+      </details>
+      {{end}}
+      <div>{{if .AuthorLink}}<a href="{{.AuthorLink}}" target="_blank" rel="noopener noreferrer">{{.Author}}</a>{{else}}{{.Author}}{{end}}{{if .RelativeTime}} - <small title="{{.AbsoluteTime}}">{{.RelativeTime}}</small>{{end}}</div>
+      {{template "submodules" .Submodules}}
+    </li>
+    {{end}}
+  </ol>
+  {{end}}
+  {{template "submodules" .Submodules}}
+</div>
+{{end}}{{end}}
+
 {{define "content"}}
 {{with .Page}}
 <main id="downloads">
@@ -128,6 +154,7 @@
                   </details>
                   {{end}}
                   <div>{{if $c.AuthorLink}}<a href="{{$c.AuthorLink}}" target="_blank" rel="noopener noreferrer">{{$c.Author}}</a>{{else}}{{$c.Author}}{{end}}{{if $c.RelativeTime}} - <small title="{{$c.AbsoluteTime}}">{{$c.RelativeTime}}</small>{{end}}</div>
+                  {{template "submodules" $c.Submodules}}
                 </li>
                 {{end}}
                 {{if gt (len .Commits) 5}}
@@ -144,28 +171,8 @@
                 {{end}}
               </ol>
 
-              {{/* Submodule changelogs */}}
-              {{range .Submodules}}
-              <div class="submodule-changelog">
-                <h5>{{.Name}}</h5>
-                <ol class="commits submodule-commits">
-                  {{range .Commits}}
-                  <li class="commit">
-                    {{if .Link}}<a href="{{.Link}}" target="_blank">{{.Message}}</a>
-                    {{else}}{{.Message}}{{end}}
-                    {{template "issue-refs" .References}}
-                    {{if .HasBody}}
-                    <details>
-                      <summary class="ellipsis-btn">&hellip;</summary>
-                      <pre class="commit-message">{{linkify .Body}}</pre>
-                    </details>
-                    {{end}}
-                    <div>{{if .AuthorLink}}<a href="{{.AuthorLink}}" target="_blank" rel="noopener noreferrer">{{.Author}}</a>{{else}}{{.Author}}{{end}}{{if .RelativeTime}} - <small title="{{.AbsoluteTime}}">{{.RelativeTime}}</small>{{end}}</div>
-                  </li>
-                  {{end}}
-                </ol>
-              </div>
-              {{end}}
+              {{/* Submodule changelogs no commit claims */}}
+              {{template "submodules" .Submodules}}
 
               {{else if not .Processing}}
               <div class="changelog-comment">

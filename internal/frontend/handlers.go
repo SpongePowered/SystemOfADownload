@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,6 +118,9 @@ type BuildDetail struct {
 type SubmoduleChangelog struct {
 	Name    string // short repo name (e.g., "SpongeAPI")
 	Commits []CommitEntry
+	// Submodules are the nested submodule's commits that none of Commits
+	// claims as a bump.
+	Submodules []SubmoduleChangelog
 }
 
 // PaginationData holds pagination state for the template.
@@ -513,6 +517,7 @@ func commitSummaryToEntry(cs *domain.CommitSummary, issueRepos domain.IssueRepoA
 		AuthorLink: authorLink,
 		Link:       cs.URL,
 		References: issueRepos.Links(cs.References),
+		Submodules: parseSubmoduleChangelogs(cs.SubmoduleChangelogs, issueRepos),
 	}
 	// Empty for changelogs stored before bodies were kept. No deduplication:
 	// git already split the subject off.
@@ -540,7 +545,8 @@ func commitAuthorDisplay(author *domain.CommitAuthor) (name, link string) {
 }
 
 // parseSubmoduleChangelogs converts the map of repo URL -> Changelog into
-// a sorted slice of SubmoduleChangelog with short names and commit entries.
+// a slice of SubmoduleChangelog sorted by short name, nested submodules
+// included.
 func parseSubmoduleChangelogs(subs map[string]*domain.Changelog, issueRepos domain.IssueRepoAllowlist) []SubmoduleChangelog {
 	if len(subs) == 0 {
 		return nil
@@ -548,7 +554,11 @@ func parseSubmoduleChangelogs(subs map[string]*domain.Changelog, issueRepos doma
 
 	var result []SubmoduleChangelog
 	for repoURL, cl := range subs {
-		if cl == nil || len(cl.Commits) == 0 {
+		if cl == nil {
+			continue
+		}
+		nested := parseSubmoduleChangelogs(cl.SubmoduleChangelogs, issueRepos)
+		if len(cl.Commits) == 0 && len(nested) == 0 {
 			continue
 		}
 
@@ -562,10 +572,12 @@ func parseSubmoduleChangelogs(subs map[string]*domain.Changelog, issueRepos doma
 		}
 
 		result = append(result, SubmoduleChangelog{
-			Name:    shortRepoName(repoURL),
-			Commits: entries,
+			Name:       shortRepoName(repoURL),
+			Commits:    entries,
+			Submodules: nested,
 		})
 	}
+	slices.SortFunc(result, func(a, b SubmoduleChangelog) int { return strings.Compare(a.Name, b.Name) })
 
 	return result
 }

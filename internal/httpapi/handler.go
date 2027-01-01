@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -806,9 +808,10 @@ func buildVersionInfoResponse(detail *app.VersionDetail, issueRepos domain.Issue
 
 			if cl := commitInfo.Changelog; cl != nil && len(cl.Commits) > 0 {
 				for _, cs := range cl.Commits {
-					entries = append(entries, commitEntry{
-						Commit: commitSummaryToAPICommit(&cs, commitInfo.Repository, issueRepos),
-					})
+					// A changelog entry lists its commit's submodule commits beside it.
+					commit := commitSummaryToAPICommit(&cs, commitInfo.Repository, issueRepos)
+					entries = append(entries, commitEntry{Commit: commit, SubmoduleCommits: commit.SubmoduleCommits})
+					commit.SubmoduleCommits = nil
 				}
 				// Changelogs stored before bodies were kept only cover the
 				// subject, so return the head commit's own set when the first
@@ -816,16 +819,12 @@ func buildVersionInfoResponse(detail *app.VersionDetail, issueRepos domain.Issue
 				if head := issueLinksToAPI(issueRepos.Links(commitInfo.References)); head != nil && cl.Commits[0].Sha == commitInfo.Sha {
 					entries[0].Commit.References = head
 				}
-				if len(cl.SubmoduleChangelogs) > 0 && len(entries) > 0 {
-					var subs []api.Commit
-					for repo, subCL := range cl.SubmoduleChangelogs {
-						for _, cs := range subCL.Commits {
-							subs = append(subs, *commitSummaryToAPICommit(&cs, repo, issueRepos))
-						}
+				// Submodule commits no commit claims go with the first entry.
+				if subs := submoduleCommitsToAPI(cl.SubmoduleChangelogs, issueRepos); len(subs) > 0 {
+					if entries[0].SubmoduleCommits != nil {
+						subs = append(*entries[0].SubmoduleCommits, subs...)
 					}
-					if len(subs) > 0 {
-						entries[0].SubmoduleCommits = &subs
-					}
+					entries[0].SubmoduleCommits = &subs
 				}
 			} else {
 				commit := commitInfoToAPICommit(&commitInfo, issueRepos)
@@ -1102,7 +1101,27 @@ func commitSummaryToAPICommit(cs *domain.CommitSummary, repo string, issueRepos 
 			c.Author.GithubUsername = &cs.Author.GitHubUsername
 		}
 	}
+	if subs := submoduleCommitsToAPI(cs.SubmoduleChangelogs, issueRepos); len(subs) > 0 {
+		c.SubmoduleCommits = &subs
+	}
 	return &c
+}
+
+// submoduleCommitsToAPI lists the commits of each submodule changelog, by
+// repository URL, followed by those of its nested changelogs.
+func submoduleCommitsToAPI(changelogs map[string]*domain.Changelog, issueRepos domain.IssueRepoAllowlist) []api.Commit {
+	var out []api.Commit
+	for _, repo := range slices.Sorted(maps.Keys(changelogs)) {
+		subCL := changelogs[repo]
+		if subCL == nil {
+			continue
+		}
+		for _, cs := range subCL.Commits {
+			out = append(out, *commitSummaryToAPICommit(&cs, repo, issueRepos))
+		}
+		out = append(out, submoduleCommitsToAPI(subCL.SubmoduleChangelogs, issueRepos)...)
+	}
+	return out
 }
 
 func parseDate(s string) time.Time {

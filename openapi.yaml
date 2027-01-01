@@ -501,6 +501,15 @@ components:
             run for this version yet.
           items:
             $ref: '#/components/schemas/IssueReference'
+        submoduleCommits:
+          type: array
+          description: |
+            The submodule commits this commit brought in by moving a
+            submodule pointer, each with its own submodule commits. Set on
+            commits inside a submoduleCommits list; a changelog entry's own
+            commit lists them in the entry's submoduleCommits instead.
+          items:
+            $ref: '#/components/schemas/Commit'
     IssueReference:
       type: object
       required:
@@ -677,6 +686,11 @@ components:
                     $ref: '#/components/schemas/Commit'
                   submoduleCommits:
                     type: array
+                    description: |
+                      The submodule commits this entry's commit brought in
+                      by moving a submodule pointer. The first entry also
+                      lists the build's submodule commits that no commit
+                      in the changelog claims.
                     items:
                       $ref: '#/components/schemas/Commit'
         assets:

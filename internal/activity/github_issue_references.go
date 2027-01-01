@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -525,16 +526,15 @@ func (c *issueCollector) addChangelog(changelog *domain.Changelog, repositoryURL
 			repoURL = "https://github.com/" + owner + "/" + repo
 		}
 		c.add(&commit.References, commit.Message+"\n"+commit.Body, repoURL, commit.CommitDate)
+		c.addSubmoduleChangelogs(commit.SubmoduleChangelogs)
 	}
+	c.addSubmoduleChangelogs(changelog.SubmoduleChangelogs)
+}
 
+func (c *issueCollector) addSubmoduleChangelogs(changelogs map[string]*domain.Changelog) {
 	// Map order is random; the per-version cap needs a stable walk.
-	submoduleURLs := make([]string, 0, len(changelog.SubmoduleChangelogs))
-	for submoduleURL := range changelog.SubmoduleChangelogs {
-		submoduleURLs = append(submoduleURLs, submoduleURL)
-	}
-	slices.Sort(submoduleURLs)
-	for _, submoduleURL := range submoduleURLs {
-		c.addChangelog(changelog.SubmoduleChangelogs[submoduleURL], submoduleURL)
+	for _, submoduleURL := range slices.Sorted(maps.Keys(changelogs)) {
+		c.addChangelog(changelogs[submoduleURL], submoduleURL)
 	}
 }
 

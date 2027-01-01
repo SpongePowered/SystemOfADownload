@@ -67,6 +67,16 @@ type SubmoduleRef struct {
 	Sha  string // commit SHA the submodule points to
 }
 
+// SubmoduleBump is one commit's move of one submodule pointer.
+type SubmoduleBump struct {
+	Commit string // the commit that moved the pointer
+	Merge  bool   // Commit is a merge; From is the pointer at its first parent
+	Path   string // submodule path in the repo
+	URL    string // submodule remote URL, from .gitmodules at Commit
+	From   string // pointer before Commit
+	To     string // pointer at Commit
+}
+
 // Manager manages bare git clones on the local filesystem with per-repo locking.
 // Write operations (clone, fetch) take an exclusive lock. Read operations
 // (git show, git log, git ls-tree) take a shared lock and run concurrently.
@@ -261,7 +271,11 @@ const MaxChangelogCommits = 500
 // ComputeChangelog returns the list of commits between fromSHA (exclusive) and
 // toSHA (inclusive) in reverse chronological order, capped at MaxChangelogCommits.
 // Returns truncated=true if there were more commits than the cap.
-func (m *Manager) ComputeChangelog(ctx context.Context, repoPath, fromSHA, toSHA string) (commits []CommitDetails, truncated bool, err error) {
+func (m *Manager) ComputeChangelog(
+	ctx context.Context,
+	repoPath, fromSHA, toSHA string,
+	exclude ...string,
+) (commits []CommitDetails, truncated bool, err error) {
 	// Five header lines, then the body. The body spans any number of lines,
 	// so -z ends each commit with a NUL instead of a newline.
 	format := "%H%n%s%n%aN%n%aE%n%aI%n%b"
@@ -270,7 +284,11 @@ func (m *Manager) ComputeChangelog(ctx context.Context, repoPath, fromSHA, toSHA
 	maxCount := fmt.Sprintf("--max-count=%d", MaxChangelogCommits+1)
 	localCtx, cancel := context.WithTimeout(ctx, gitLocalTimeout)
 	defer cancel()
-	cmd := gitCommand(localCtx, "-C", repoPath, "log", "-z", maxCount, "--format="+format, rangeSpec)
+	args := []string{"-C", repoPath, "log", "-z", maxCount, "--format=" + format, rangeSpec}
+	for _, sha := range exclude {
+		args = append(args, "^"+sha)
+	}
+	cmd := gitCommand(localCtx, args...)
 	out, outErr := cmd.Output()
 	if outErr != nil {
 		return nil, false, fmt.Errorf("git log %s: %w", rangeSpec, outErr)
@@ -299,6 +317,63 @@ func (m *Manager) ComputeChangelog(ctx context.Context, repoPath, fromSHA, toSHA
 		return result[:MaxChangelogCommits], true, nil
 	}
 	return result, false, nil
+}
+
+// ListSubmoduleBumps returns the submodule pointer moves made by the commits
+// between fromSHA (exclusive) and toSHA (inclusive), newest first. A merge is
+// compared with its first parent: Sponge moves a submodule pointer in the
+// merge that brings a branch up, as often as in a commit of its own. Added
+// and removed submodules are not moves and are left out.
+func (m *Manager) ListSubmoduleBumps(ctx context.Context, repoPath, fromSHA, toSHA string) ([]SubmoduleBump, error) {
+	localCtx, cancel := context.WithTimeout(ctx, gitLocalTimeout)
+	defer cancel()
+	rangeSpec := fromSHA + ".." + toSHA
+	maxCount := fmt.Sprintf("--max-count=%d", MaxChangelogCommits)
+	cmd := gitCommand(localCtx, "-C", repoPath, "log", "--diff-merges=first-parent", "--raw", "--no-abbrev",
+		"--ignore-submodules=none", maxCount, "--format=commit %H %P", rangeSpec)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git log --raw %s: %w", rangeSpec, err)
+	}
+
+	var bumps []SubmoduleBump
+	var commit string
+	var merge bool
+	modulesAt := make(map[string]map[string]string)
+	scanner := bufio.NewScanner(bytes.NewReader(out))
+	for scanner.Scan() {
+		line := scanner.Text()
+		if header, ok := strings.CutPrefix(line, "commit "); ok {
+			// Format: commit <sha> <parent>...
+			shas := strings.Fields(header)
+			commit, merge = shas[0], len(shas) > 2
+			continue
+		}
+		// Format: :<old mode> <new mode> <old sha> <new sha> <status>\t<path>
+		meta, path, ok := strings.Cut(line, "\t")
+		fields := strings.Fields(strings.TrimPrefix(meta, ":"))
+		if !ok || len(fields) != 5 || fields[0] != "160000" || fields[1] != "160000" {
+			continue
+		}
+		pathToURL, seen := modulesAt[commit]
+		if !seen {
+			// A commit without .gitmodules has no URL to report.
+			gitmodules, _ := gitCommand(localCtx, "-C", repoPath, "show", commit+":.gitmodules").Output()
+			pathToURL = parseGitmodules(gitmodules)
+			modulesAt[commit] = pathToURL
+		}
+		if repoURL, ok := pathToURL[path]; ok {
+			bumps = append(bumps, SubmoduleBump{
+				Commit: commit,
+				Merge:  merge,
+				Path:   path,
+				URL:    repoURL,
+				From:   fields[2],
+				To:     fields[3],
+			})
+		}
+	}
+	return bumps, scanner.Err()
 }
 
 // parseGitmodules parses a .gitmodules file and returns a map of path → URL.

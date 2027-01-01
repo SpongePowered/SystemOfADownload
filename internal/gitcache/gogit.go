@@ -134,7 +134,11 @@ func (r *GoGitReader) GetCommitDetails(ctx context.Context, repoHandle, sha stri
 
 // ComputeChangelog returns commits between fromSHA (exclusive) and toSHA
 // (inclusive) using ancestor-set exclusion.
-func (r *GoGitReader) ComputeChangelog(ctx context.Context, repoHandle, fromSHA, toSHA string) (commits []CommitDetails, truncated bool, err error) {
+func (r *GoGitReader) ComputeChangelog(
+	ctx context.Context,
+	repoHandle, fromSHA, toSHA string,
+	exclude ...string,
+) (commits []CommitDetails, truncated bool, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			err = fmt.Errorf("gitcache panic in ComputeChangelog: %v\n%s", rec, debug.Stack())
@@ -149,10 +153,10 @@ func (r *GoGitReader) ComputeChangelog(ctx context.Context, repoHandle, fromSHA,
 		return nil, false, fmt.Errorf("opening repo %s: %w", repoHandle, err)
 	}
 
-	fromHash := plumbing.NewHash(fromSHA)
 	toHash := plumbing.NewHash(toSHA)
 
-	// Build the exclusion set: ALL commits reachable from fromSHA.
+	// Build the exclusion set: ALL commits reachable from fromSHA and from
+	// each of exclude.
 	// This must be unbounded (like `git log A..B` internally) because the
 	// common ancestor between fromSHA and toSHA can be arbitrarily deep.
 	// A capped exclusion set (e.g. 1000 commits) misses shared history
@@ -163,22 +167,24 @@ func (r *GoGitReader) ComputeChangelog(ctx context.Context, repoHandle, fromSHA,
 	// any repo we index. If a repo somehow exceeds this, the walk stops
 	// and we degrade to the capped behavior (which will truncate).
 	excludeSet := make(map[plumbing.Hash]struct{})
-	fromIter, err := repo.Log(&git.LogOptions{
-		From:  fromHash,
-		Order: git.LogOrderCommitterTime,
-	})
-	if err != nil {
-		r.recordOp(start, "compute_changelog", repoHandle, "error")
-		return nil, false, fmt.Errorf("building exclusion set from %s: %w", fromSHA, err)
-	}
 	const excludeSafetyLimit = 100_000
-	_ = fromIter.ForEach(func(c *object.Commit) error {
-		excludeSet[c.Hash] = struct{}{}
-		if len(excludeSet) >= excludeSafetyLimit {
-			return storer.ErrStop
+	for _, sha := range append([]string{fromSHA}, exclude...) {
+		fromIter, err := repo.Log(&git.LogOptions{
+			From:  plumbing.NewHash(sha),
+			Order: git.LogOrderCommitterTime,
+		})
+		if err != nil {
+			r.recordOp(start, "compute_changelog", repoHandle, "error")
+			return nil, false, fmt.Errorf("building exclusion set from %s: %w", sha, err)
 		}
-		return nil
-	})
+		_ = fromIter.ForEach(func(c *object.Commit) error {
+			excludeSet[c.Hash] = struct{}{}
+			if len(excludeSet) >= excludeSafetyLimit {
+				return storer.ErrStop
+			}
+			return nil
+		})
+	}
 
 	// Walk from toSHA, collecting commits not in the exclusion set.
 	// This mirrors `git log fromSHA..toSHA`: commits reachable from
@@ -237,6 +243,12 @@ func (r *GoGitReader) ComputeChangelog(ctx context.Context, repoHandle, fromSHA,
 		"implementation", "gogit",
 	)
 	return result, false, nil
+}
+
+// ListSubmoduleBumps delegates to the shell-based Manager: git log --raw
+// diffs every commit in the range in one process.
+func (r *GoGitReader) ListSubmoduleBumps(ctx context.Context, repoHandle, fromSHA, toSHA string) ([]SubmoduleBump, error) {
+	return r.shell.ListSubmoduleBumps(ctx, repoHandle, fromSHA, toSHA)
 }
 
 // ResolveSubmodules returns submodule references at a given commit using go-git.

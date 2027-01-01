@@ -142,11 +142,50 @@ func (a *GitActivities) ResolveSubmodules(ctx context.Context, input ResolveSubm
 	return &ResolveSubmodulesOutput{Submodules: out}, nil
 }
 
+// ListSubmoduleBumpsInput is the input for ListSubmoduleBumps.
+type ListSubmoduleBumpsInput struct {
+	RepoPath string
+	FromSHA  string
+	ToSHA    string
+}
+
+// ListSubmoduleBumpsOutput holds the submodule pointer moves in a range,
+// newest first.
+type ListSubmoduleBumpsOutput struct {
+	Bumps []SubmoduleBumpOutput
+}
+
+// SubmoduleBumpOutput is one commit's move of one submodule pointer. A merge's
+// move is against its first parent.
+type SubmoduleBumpOutput struct {
+	Commit string
+	Merge  bool
+	URL    string
+	From   string
+	To     string
+}
+
+// ListSubmoduleBumps returns the submodule pointer moves made by the commits
+// between FromSHA and ToSHA.
+func (a *GitActivities) ListSubmoduleBumps(ctx context.Context, input ListSubmoduleBumpsInput) (*ListSubmoduleBumpsOutput, error) {
+	bumps, err := a.Cache.ListSubmoduleBumps(ctx, input.RepoPath, input.FromSHA, input.ToSHA)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SubmoduleBumpOutput, len(bumps))
+	for i, b := range bumps {
+		out[i] = SubmoduleBumpOutput{Commit: b.Commit, Merge: b.Merge, URL: b.URL, From: b.From, To: b.To}
+	}
+	return &ListSubmoduleBumpsOutput{Bumps: out}, nil
+}
+
 // ComputeChangelogInput is the input for ComputeChangelog.
 type ComputeChangelogInput struct {
 	RepoPath string
 	FromSHA  string
 	ToSHA    string
+	// Exclude leaves out the commits reachable from these as well.
+	Exclude []string
 }
 
 // ComputeChangelogOutput holds the commit list between two SHAs.
@@ -175,7 +214,7 @@ const changelogBodyBudget = 256 << 10
 // ComputeChangelog returns the list of commits between fromSHA and toSHA,
 // capped at 500 commits. Sets Truncated=true if there are more.
 func (a *GitActivities) ComputeChangelog(ctx context.Context, input ComputeChangelogInput) (*ComputeChangelogOutput, error) {
-	commits, truncated, err := a.Cache.ComputeChangelog(ctx, input.RepoPath, input.FromSHA, input.ToSHA)
+	commits, truncated, err := a.Cache.ComputeChangelog(ctx, input.RepoPath, input.FromSHA, input.ToSHA, input.Exclude...)
 	if err != nil {
 		return nil, err
 	}

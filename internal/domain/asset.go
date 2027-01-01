@@ -98,8 +98,10 @@ type SubmoduleCommit struct {
 
 // Changelog holds the list of commits between two consecutive versions.
 type Changelog struct {
-	PreviousVersion     string                `json:"previousVersion"`
-	Commits             []CommitSummary       `json:"commits"`
+	PreviousVersion string          `json:"previousVersion"`
+	Commits         []CommitSummary `json:"commits"`
+	// SubmoduleChangelogs maps a submodule's repository URL to its commits
+	// between the two pointers that no commit in Commits claims as a bump.
 	SubmoduleChangelogs map[string]*Changelog `json:"submoduleChangelogs,omitempty"`
 }
 
@@ -113,6 +115,9 @@ type CommitSummary struct {
 	CommitDate string        `json:"commitDate,omitempty"`
 	// References are the resolved issue references found in Message and Body.
 	References []IssueReference `json:"references,omitempty"`
+	// SubmoduleChangelogs maps a submodule's repository URL to the commits
+	// this commit brought in by moving its pointer.
+	SubmoduleChangelogs map[string]*Changelog `json:"submoduleChangelogs,omitempty"`
 }
 
 // CommitURL builds a GitHub commit URL from a repository URL and SHA.
